@@ -20,6 +20,7 @@ import {
   autoMapSampleConfirmedFields,
   generateContract,
 } from './docx/contract-generator.js';
+import { checkSuperDocBinary } from './docx/superdoc-service.js';
 import {
   DEFAULT_GEMINI_MODEL,
   extractDealValues,
@@ -80,11 +81,12 @@ export function createApp(options: CreateAppOptions = {}) {
   // Health
   app.get('/api/health', (_req, res) => {
     const apiKey = getApiKey();
+    const binaryStatus = checkSuperDocBinary();
     res.json({
       status: 'ok',
       aiEnabled: Boolean(apiKey),
       aiModel: apiKey ? getModel() : null,
-      superdocReady: true,
+      superdocReady: binaryStatus.ok,
     });
   });
 

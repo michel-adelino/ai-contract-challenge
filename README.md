@@ -106,6 +106,19 @@ The backend loads `.env` via `dotenv/config` from `packages/backend/.env` when s
 
 
 
+## Troubleshooting
+
+**`Embedded SuperDoc CLI binary is missing for this platform`**
+
+`@superdoc/sdk` installs its native CLI binary via `optionalDependencies` (`@superdoc/sdk-linux-x64`, `@superdoc/sdk-linux-arm64`, `@superdoc/sdk-darwin-arm64`, `@superdoc/sdk-darwin-x64`, or `@superdoc/sdk-windows-x64`). All five platform packages are pinned in `package-lock.json`, so a normal `npm install` installs the right binary on Linux, macOS, and Windows.
+
+This error occurs if optional dependencies were skipped (for example `npm install --omit=optional` or `npm config set omit optional`) or if an install was interrupted by low disk space (the binary is ~170 MB).
+
+To fix it:
+1. Ensure at least ~300 MB of free disk space (`df -h`).
+2. Run `npm install --include=optional` from the repository root.
+3. Verify the platform package is installed with `npm ls @superdoc/sdk` and restart `npm run dev`. On startup, the backend checks for the platform binary and logs a clear message if it is missing.
+
 ## Limitations and known issues
 
 - **In-memory storage only:** Templates and generated `.docx` files are stored in memory and cleared on backend restart.

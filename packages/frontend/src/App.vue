@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import type {
   CatalogField,
   ConfirmedField,
@@ -33,9 +33,83 @@ import {
 const BAYSIDE_BRIEF_TEXT =
   'Bayside Concrete Co. for the Lakewood Elementary School Addition project. Scope: concrete foundations and slab on grade. Contract sum: $638,000. Start: July 13, 2026. Completion: November 20, 2026. Signer: Luis Ferreira, Owner. Address: 5100 Gandy Blvd, Tampa, FL 33611. License: CGC1533310.';
 
+const WORKFLOW_STEPS: Array<{ num: 1 | 2 | 3 | 4; label: string }> = [
+  { num: 1, label: 'Upload & Compare' },
+  { num: 2, label: 'Confirm Blanks' },
+  { num: 3, label: 'Enter Deal Details' },
+  { num: 4, label: 'Review & Download' },
+];
+
 const step = ref<1 | 2 | 3 | 4>(1);
-const loading = ref(false);
+const stepHeadingRef = ref<HTMLElement | null>(null);
+
+watch(step, async () => {
+  await nextTick();
+  stepHeadingRef.value?.focus();
+});
+
+function goToStep(target: 1 | 2 | 3 | 4) {
+  if (target < step.value && !loading.value) {
+    step.value = target;
+  }
+}
+type LoadingAction =
+  | null
+  | 'comparing'
+  | 'samples'
+  | 'ai-labels'
+  | 'confirming'
+  | 'extracting'
+  | 'generating';
+
+const loadingAction = ref<LoadingAction>(null);
+const loading = computed(() => loadingAction.value !== null);
 const errorMsg = ref<string | null>(null);
+
+function formatFriendlyError(
+  context: 'connect' | 'compare' | 'ai-labels' | 'confirm' | 'extract' | 'generate',
+  err: unknown,
+): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const lower = raw.toLowerCase();
+
+  if (
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('econnrefused') ||
+    lower.includes('load failed')
+  ) {
+    return "Couldn't reach the contract service. Make sure the app is running, then try again.";
+  }
+
+  if (lower.includes('superdoc') || lower.includes('binary is missing')) {
+    return "We couldn't open the Word files right now. Restart the app or check the setup guide, then try again.";
+  }
+
+  switch (context) {
+    case 'connect':
+      return "Couldn't connect to the app server. Refresh the page in a moment or restart the app.";
+    case 'compare':
+      return "We couldn't compare those Word files. Make sure you chose at least 2 valid Word (.docx) contracts from the same template, then try again.";
+    case 'ai-labels':
+      return "AI suggestions aren't available right now. You can still name each blank yourself and continue.";
+    case 'confirm':
+      return "We couldn't save your blank names. Make sure every blank has a name, then try again.";
+    case 'extract':
+      return "We couldn't read those notes automatically right now. You can still fill in the details below yourself.";
+    case 'generate':
+      return "We couldn't create the Word contract. Double-check your dates, amounts, and required fields, then try again.";
+  }
+}
+
+function slugifyLabel(label: string, fallback: string): string {
+  const slug = label
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return slug || fallback;
+}
 
 const health = ref<HealthResponse | null>(null);
 const catalog = ref<CatalogField[]>([]);
@@ -52,6 +126,13 @@ interface EditableFieldRow {
 
 const fieldRows = ref<EditableFieldRow[]>([]);
 const confirmedFields = ref<ConfirmedField[]>([]);
+
+// Step 1 state
+const fileInputRef = ref<HTMLInputElement | null>(null);
+const selectedFiles = ref<File[]>([]);
+const skippedFiles = ref<Array<{ name: string; reason: string }>>([]);
+const isDragging = ref(false);
+let dragDepth = 0;
 
 // Step 3 state
 const dealNotes = ref('');
@@ -70,22 +151,22 @@ onMounted(async () => {
     health.value = h;
     catalog.value = c.merge_fields;
   } catch (err) {
-    errorMsg.value = (err as Error).message;
+    errorMsg.value = formatFriendlyError('connect', err);
   }
 });
 
 function initFieldRows(a: TemplateAnalysis) {
-  fieldRows.value = a.fieldCandidates.map((cand) => ({
+  fieldRows.value = a.fieldCandidates.map((cand, index) => ({
     candidateId: cand.candidateId,
     code: cand.candidateId,
-    label: cand.candidateId.replace('_', ' '),
+    label: `Blank ${index + 1}`,
     type: cand.inferredType,
     isCustom: true,
   }));
 }
 
 async function handleLoadSamples() {
-  loading.value = true;
+  loadingAction.value = 'samples';
   errorMsg.value = null;
   try {
     const res = await analyzeSampleDocs();
@@ -93,36 +174,111 @@ async function handleLoadSamples() {
     initFieldRows(res);
     step.value = 2;
   } catch (err) {
-    errorMsg.value = (err as Error).message;
+    errorMsg.value = formatFriendlyError('compare', err);
   } finally {
-    loading.value = false;
+    loadingAction.value = null;
   }
 }
 
-async function handleFileUpload(ev: Event) {
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isDocxFile(file: File): boolean {
+  return file.name.toLowerCase().endsWith('.docx');
+}
+
+function addIncomingFiles(incoming: File[]) {
+  const skipped: Array<{ name: string; reason: string }> = [];
+  const next = [...selectedFiles.value];
+
+  for (const file of incoming) {
+    if (!isDocxFile(file)) {
+      skipped.push({
+        name: file.name,
+        reason: 'only Word (.docx) files are supported',
+      });
+      continue;
+    }
+    const alreadyAdded = next.some((f) => f.name === file.name && f.size === file.size);
+    if (!alreadyAdded) {
+      next.push(file);
+    }
+  }
+
+  selectedFiles.value = next;
+  skippedFiles.value = skipped;
+  if (next.length >= 2) {
+    errorMsg.value = null;
+  }
+}
+
+function removeSelectedFile(index: number) {
+  selectedFiles.value = selectedFiles.value.filter((_, i) => i !== index);
+}
+
+function openFilePicker() {
+  fileInputRef.value?.click();
+}
+
+function handleFileInputChange(ev: Event) {
   const input = ev.target as HTMLInputElement;
   const files = Array.from(input.files ?? []);
-  if (files.length < 2) {
-    errorMsg.value = 'Please select at least 2 existing Word (.docx) contracts to compare.';
+  if (files.length > 0) {
+    addIncomingFiles(files);
+  }
+  input.value = '';
+}
+
+function handleDragEnter() {
+  dragDepth += 1;
+  isDragging.value = true;
+}
+
+function handleDragOver() {
+  isDragging.value = true;
+}
+
+function handleDragLeave() {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) {
+    isDragging.value = false;
+  }
+}
+
+function handleDrop(ev: DragEvent) {
+  dragDepth = 0;
+  isDragging.value = false;
+  const files = Array.from(ev.dataTransfer?.files ?? []);
+  if (files.length > 0) {
+    addIncomingFiles(files);
+  }
+}
+
+async function handleCompareSelected() {
+  if (selectedFiles.value.length < 2) {
+    errorMsg.value = 'Please add at least 2 Word (.docx) contracts before comparing.';
     return;
   }
-  loading.value = true;
+  loadingAction.value = 'comparing';
   errorMsg.value = null;
   try {
-    const res = await analyzeUploadedDocs(files);
+    const res = await analyzeUploadedDocs(selectedFiles.value);
     analysis.value = res;
     initFieldRows(res);
     step.value = 2;
   } catch (err) {
-    errorMsg.value = (err as Error).message;
+    errorMsg.value = formatFriendlyError('compare', err);
   } finally {
-    loading.value = false;
+    loadingAction.value = null;
   }
 }
 
 async function handleAiLabel() {
   if (!analysis.value) return;
-  loading.value = true;
+  loadingAction.value = 'ai-labels';
   errorMsg.value = null;
   try {
     const res = await requestAiLabels(analysis.value.templateId);
@@ -142,9 +298,9 @@ async function handleAiLabel() {
       });
     }
   } catch (err) {
-    errorMsg.value = (err as Error).message;
+    errorMsg.value = formatFriendlyError('ai-labels', err);
   } finally {
-    loading.value = false;
+    loadingAction.value = null;
   }
 }
 
@@ -164,13 +320,13 @@ function onCatalogSelect(row: EditableFieldRow, code: string) {
 
 async function handleConfirmTemplate() {
   if (!analysis.value) return;
-  loading.value = true;
+  loadingAction.value = 'confirming';
   errorMsg.value = null;
   try {
     const fields: ConfirmedField[] = fieldRows.value.map((r) => ({
       candidateId: r.candidateId,
-      code: r.code.trim(),
-      label: r.label.trim(),
+      code: r.isCustom ? slugifyLabel(r.label, r.candidateId) : r.code.trim(),
+      label: r.label.trim() || r.candidateId,
       type: r.type,
       isCustom: r.isCustom,
       required: true,
@@ -180,15 +336,15 @@ async function handleConfirmTemplate() {
     confirmedFields.value = res.fields;
     step.value = 3;
   } catch (err) {
-    errorMsg.value = (err as Error).message;
+    errorMsg.value = formatFriendlyError('confirm', err);
   } finally {
-    loading.value = false;
+    loadingAction.value = null;
   }
 }
 
 async function handleExtractNotes() {
   if (!analysis.value || !dealNotes.value.trim()) return;
-  loading.value = true;
+  loadingAction.value = 'extracting';
   errorMsg.value = null;
   try {
     const res = await extractFromNotes(analysis.value.templateId, dealNotes.value);
@@ -203,9 +359,9 @@ async function handleExtractNotes() {
     missingCodes.value = res.missingFieldCodes;
     projectSuggestion.value = res.projectSuggestion;
   } catch (err) {
-    errorMsg.value = (err as Error).message;
+    errorMsg.value = formatFriendlyError('extract', err);
   } finally {
-    loading.value = false;
+    loadingAction.value = null;
   }
 }
 
@@ -277,7 +433,7 @@ const derivedPreview = computed(() => {
   if (eff) {
     try {
       items.push({
-        label: 'Effective date (preamble / signature)',
+        label: 'Effective date (opening / signature)',
         value: `${formatDateLong(eff)} / ${formatDateShort(eff)}`,
       });
     } catch {
@@ -297,7 +453,7 @@ const derivedPreview = computed(() => {
 
 async function handleGenerate() {
   if (!analysis.value) return;
-  loading.value = true;
+  loadingAction.value = 'generating';
   errorMsg.value = null;
   try {
     const res = await generateSubcontract(
@@ -308,14 +464,15 @@ async function handleGenerate() {
     generated.value = res;
     step.value = 4;
   } catch (err) {
-    errorMsg.value = (err as Error).message;
+    errorMsg.value = formatFriendlyError('generate', err);
   } finally {
-    loading.value = false;
+    loadingAction.value = null;
   }
 }
 </script>
 
 <template>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
   <div class="container">
     <header class="header">
       <div>
@@ -323,87 +480,191 @@ async function handleGenerate() {
         <p>Turn your existing Word subcontracts into a verified, ready-to-send contract.</p>
       </div>
       <div>
-        <span v-if="health?.aiEnabled" class="pill ok">
-          AI Assist On ({{ health.aiModel }})
+        <span
+          v-if="health?.aiEnabled"
+          data-testid="ai-status-badge"
+          class="pill ok"
+          :title="`Using model: ${health.aiModel}`"
+        >
+          AI help: on
         </span>
-        <span v-else class="pill warn">
-          Manual Mode (No GEMINI_API_KEY)
+        <span
+          v-else
+          data-testid="ai-status-badge"
+          class="pill warn"
+          title="Running without AI — you can still compare files and fill in every blank yourself."
+        >
+          AI help: off
         </span>
       </div>
     </header>
 
-    <div class="stepper">
-      <div class="step" :class="{ active: step === 1, done: step > 1 }">
-        1. Upload &amp; Compare
-      </div>
-      <div class="step" :class="{ active: step === 2, done: step > 2 }">
-        2. Confirm Blanks
-      </div>
-      <div class="step" :class="{ active: step === 3, done: step > 3 }">
-        3. Enter Deal Details
-      </div>
-      <div class="step" :class="{ active: step === 4 }">
-        4. Review &amp; Download
-      </div>
-    </div>
+    <nav class="stepper" aria-label="Contract workflow steps">
+      <ol class="stepper-list">
+        <li
+          v-for="s in WORKFLOW_STEPS"
+          :key="s.num"
+          class="stepper-item"
+          :class="{
+            active: step === s.num,
+            done: step > s.num,
+            future: step < s.num,
+          }"
+        >
+          <button
+            type="button"
+            class="stepper-btn"
+            :data-testid="`step-btn-${s.num}`"
+            :disabled="step <= s.num"
+            :aria-current="step === s.num ? 'step' : undefined"
+            @click="goToStep(s.num)"
+          >
+            <span class="stepper-circle" aria-hidden="true">
+              <span v-if="step > s.num" class="stepper-check">✓</span>
+              <span v-else>{{ s.num }}</span>
+            </span>
+            <span class="stepper-label">{{ s.label }}</span>
+          </button>
+        </li>
+      </ol>
+    </nav>
 
-    <div v-if="errorMsg" class="banner danger">{{ errorMsg }}</div>
+    <main id="main-content">
+    <div v-if="errorMsg" class="banner danger" role="alert">{{ errorMsg }}</div>
 
     <!-- STEP 1 -->
     <section v-if="step === 1" class="card">
-      <h2>Upload 2 or more past subcontracts</h2>
-      <p class="muted">
-        We compare your Word files directly — no AI touches your legal language. Text that stays the
-        same across all files is locked; text that changes becomes a blank you fill in.
+      <h2 ref="stepHeadingRef" tabindex="-1" class="step-heading">Upload 2 or more past subcontracts</h2>
+      <p class="step-subtitle">
+        Upload past Word subcontracts so we can find what changes between deals and lock all other wording.
       </p>
+
+      <input
+        ref="fileInputRef"
+        data-testid="file-input"
+        type="file"
+        accept=".docx"
+        multiple
+        style="display: none"
+        @change="handleFileInputChange"
+      />
+      <div
+        data-testid="dropzone"
+        class="dropzone"
+        :class="{ 'drag-over': isDragging }"
+        role="button"
+        tabindex="0"
+        aria-label="Drag your past subcontracts here, or click to choose files"
+        @click="openFilePicker"
+        @keydown.enter.prevent="openFilePicker"
+        @keydown.space.prevent="openFilePicker"
+        @dragenter.prevent="handleDragEnter"
+        @dragover.prevent="handleDragOver"
+        @dragleave.prevent="handleDragLeave"
+        @drop.prevent="handleDrop"
+      >
+        <p class="dropzone-title">
+          Drag your past subcontracts here, or click to choose files
+        </p>
+        <p class="dropzone-hint">
+          Word (.docx) files only — add at least 2 files to compare
+        </p>
+      </div>
+
+      <div
+        v-if="skippedFiles.length > 0"
+        data-testid="skipped-files-notice"
+        class="banner warn"
+        role="alert"
+        style="margin-top: 12px"
+      >
+        <strong>Some files were skipped:</strong>
+        <ul class="skipped-list">
+          <li v-for="item in skippedFiles" :key="item.name">
+            <code>{{ item.name }}</code> — {{ item.reason }}.
+          </li>
+        </ul>
+      </div>
+
+      <ul
+        v-if="selectedFiles.length > 0"
+        data-testid="selected-files-list"
+        class="file-list"
+      >
+        <li
+          v-for="(file, idx) in selectedFiles"
+          :key="`${file.name}-${file.size}`"
+          class="file-item"
+        >
+          <div class="file-meta">
+            <span class="file-name">{{ file.name }}</span>
+            <span class="file-size">{{ formatFileSize(file.size) }}</span>
+          </div>
+          <button
+            type="button"
+            class="btn file-remove-btn"
+            :data-testid="`remove-file-${idx}`"
+            :aria-label="`Remove ${file.name}`"
+            @click="removeSelectedFile(idx)"
+          >
+            Remove
+          </button>
+        </li>
+      </ul>
 
       <div class="actions">
         <button
-          data-testid="load-samples-btn"
+          data-testid="compare-btn"
           class="btn primary"
+          :disabled="loading || selectedFiles.length < 2"
+          @click="handleCompareSelected"
+        >
+          <span v-if="loadingAction === 'comparing'" class="spinner" aria-hidden="true" />
+          {{ loadingAction === 'comparing' ? 'Comparing your contracts...' : 'Compare' }}
+        </button>
+        <span v-if="selectedFiles.length === 1" class="muted">
+          Add 1 more Word (.docx) file to compare.
+        </span>
+      </div>
+
+      <div class="secondary-option">
+        <span class="muted">Want to try it right away without your own files?</span>
+        <button
+          data-testid="load-samples-btn"
+          class="btn"
           :disabled="loading"
           @click="handleLoadSamples"
         >
-          {{ loading ? 'Comparing contracts...' : 'Load Northgate sample contracts (3 files)' }}
+          <span v-if="loadingAction === 'samples'" class="spinner" aria-hidden="true" />
+          {{ loadingAction === 'samples' ? 'Loading sample contracts...' : 'Load Northgate sample contracts' }}
         </button>
-        <label class="btn">
-          Upload your own .docx files
-          <input
-            type="file"
-            accept=".docx"
-            multiple
-            style="display: none"
-            @change="handleFileUpload"
-          />
-        </label>
       </div>
     </section>
 
     <!-- STEP 2 -->
     <section v-if="step === 2 && analysis">
       <div class="card">
-        <h2>Confirm what changes ({{ analysis.summary.variableCandidates }} blanks found)</h2>
-        <p class="muted">
-          Found across {{ analysis.documents.length }} contracts (including headers &amp; footers).
-          {{ analysis.summary.fullyLockedBlocks }} legal paragraphs are completely locked.
+        <h2 ref="stepHeadingRef" tabindex="-1" class="step-heading">Confirm what changes ({{ analysis.summary.variableCandidates }} blanks found)</h2>
+        <p class="step-subtitle">
+          Check each blank we found across your {{ analysis.documents.length }} Word files (including headers and footers) and give it a clear name.
         </p>
 
-        <div class="actions" style="margin-bottom: 14px">
+        <div v-if="health?.aiEnabled" class="actions" style="margin-bottom: 16px">
           <button
-            v-if="health?.aiEnabled"
             class="btn"
             :disabled="loading"
             @click="handleAiLabel"
           >
-            {{ loading ? 'Suggesting names...' : 'Suggest names with AI' }}
+            <span v-if="loadingAction === 'ai-labels'" class="spinner" aria-hidden="true" />
+            {{ loadingAction === 'ai-labels' ? 'Suggesting blank names...' : 'Suggest names with AI' }}
           </button>
         </div>
 
         <div v-for="row in fieldRows" :key="row.candidateId" class="field-row">
           <div>
             <strong>{{ row.label }}</strong>
-            <div class="muted" style="font-size: 0.8rem">
-              Examples:
+            <div class="muted" style="font-size: var(--text-xs)">
+              Seen in your files:
               {{
                 Object.values(
                   analysis.fieldCandidates.find((c) => c.candidateId === row.candidateId)
@@ -411,49 +672,50 @@ async function handleGenerate() {
                 ).join(' | ')
               }}
             </div>
-            <div v-if="row.aiReason" class="quote-chip">AI: {{ row.aiReason }}</div>
+            <div v-if="row.aiReason" class="quote-chip">AI note: {{ row.aiReason }}</div>
           </div>
 
           <div>
             <select
+              :aria-label="`Choose standard blank for ${row.label}`"
               :value="row.isCustom ? '__custom__' : row.code"
               @change="onCatalogSelect(row, ($event.target as HTMLSelectElement).value)"
             >
-              <option value="__custom__">Custom field (not in catalog)</option>
+              <option value="__custom__">Custom blank (name it yourself)</option>
               <option v-for="cf in catalog" :key="cf.code" :value="cf.code">
-                {{ cf.label }} ({{ cf.code }})
+                {{ cf.label }}
               </option>
             </select>
           </div>
 
           <div v-if="row.isCustom">
-            <input v-model="row.label" type="text" placeholder="Field label" />
             <input
-              v-model="row.code"
+              v-model="row.label"
               type="text"
-              placeholder="field_code"
-              style="margin-top: 6px; font-family: monospace"
+              :aria-label="`Custom name for ${row.label}`"
+              placeholder="Enter a clear name"
             />
           </div>
-          <div v-else class="muted" style="padding-top: 6px">
-            Matched: <code>{{ row.code }}</code>
+          <div v-else class="muted" style="padding-top: 8px">
+            Standard blank
           </div>
         </div>
 
         <div class="actions">
-          <button class="btn" @click="step = 1">Back</button>
+          <button class="btn" :disabled="loading" @click="step = 1">Back</button>
           <button class="btn primary" :disabled="loading" @click="handleConfirmTemplate">
-            Confirm &amp; Lock Template
+            <span v-if="loadingAction === 'confirming'" class="spinner" aria-hidden="true" />
+            {{ loadingAction === 'confirming' ? 'Saving your blanks...' : 'Confirm & Lock Wording' }}
           </button>
         </div>
       </div>
 
       <div class="card">
-        <h2>Locked legal text (protected)</h2>
+        <h2>Locked legal wording ({{ analysis.summary.fullyLockedBlocks }} paragraphs)</h2>
         <p class="muted">
-          These clauses are identical across all uploaded contracts and will never be altered.
+          These paragraphs are identical across all uploaded contracts and will never be altered.
         </p>
-        <ul class="muted" style="padding-left: 18px">
+        <ul class="muted" style="padding-left: 24px">
           <li
             v-for="b in analysis.lockedBlocks.filter((x) => x.fullyLocked && x.displayText.trim()).slice(0, 8)"
             :key="`${b.region}-${b.ordinal}`"
@@ -467,22 +729,26 @@ async function handleGenerate() {
     <!-- STEP 3 -->
     <section v-if="step === 3">
       <div v-if="health?.aiEnabled" class="card">
-        <h2>Paste deal notes (optional)</h2>
-        <p class="muted">
-          Paste an email or summary and AI will pre-fill matching blanks with exact source quotes.
-          You review and confirm every value.
+        <h2>Paste deal notes or email (optional)</h2>
+        <p class="step-subtitle">
+          Paste an email or brief and we'll pre-fill matching blanks using exact quotes for you to check.
         </p>
-        <textarea v-model="dealNotes" placeholder="Paste deal details here..." />
+        <textarea
+          v-model="dealNotes"
+          aria-label="Deal notes or email text"
+          placeholder="Paste deal details here..."
+        />
         <div class="actions">
-          <button class="btn" @click="dealNotes = BAYSIDE_BRIEF_TEXT">
+          <button class="btn" :disabled="loading" @click="dealNotes = BAYSIDE_BRIEF_TEXT">
             Paste Bayside Concrete brief
           </button>
           <button
-            class="btn primary"
+            class="btn"
             :disabled="loading || !dealNotes.trim()"
             @click="handleExtractNotes"
           >
-            {{ loading ? 'Extracting...' : 'Extract values with quotes' }}
+            <span v-if="loadingAction === 'extracting'" class="spinner" aria-hidden="true" />
+            {{ loadingAction === 'extracting' ? 'Reading your notes...' : 'Fill blanks from notes' }}
           </button>
         </div>
       </div>
@@ -490,59 +756,71 @@ async function handleGenerate() {
       <div v-if="projectSuggestion" class="banner ok">
         <strong>Matching project found:</strong> {{ projectSuggestion.projectName }} (from
         <code>{{ projectSuggestion.sourceDoc }}</code>).
-        <button class="btn" style="margin-left: 10px" @click="applyProjectSuggestion">
+        <button class="btn" style="margin-left: 8px" @click="applyProjectSuggestion">
           Reuse project number, address &amp; owner
         </button>
       </div>
 
       <div v-if="dateWarning" class="banner warn">
-        <strong>Date warning:</strong> {{ dateWarning }}
+        <strong>Date check:</strong> {{ dateWarning }}
       </div>
 
       <div class="card">
-        <h2>Enter new subcontract details</h2>
+        <h2 ref="stepHeadingRef" tabindex="-1" class="step-heading">Enter new subcontract details</h2>
+        <p class="step-subtitle">
+          Fill in the details for this deal — dollar amounts, dates, and names are formatted automatically for Word.
+        </p>
         <div class="form-grid">
           <div
             v-for="f in confirmedFields"
             :key="f.code"
             :class="{ full: f.type === 'long_text' || f.type === 'address' }"
           >
-            <label style="display: block; font-weight: 600; font-size: 0.88rem; margin-bottom: 4px">
+            <label
+              :for="`field-${f.code}`"
+              style="display: block; font-weight: 600; font-size: var(--text-sm); margin-bottom: 4px"
+            >
               {{ f.label }}
-              <span v-if="missingCodes.includes(f.code)" class="pill warn" style="margin-left: 6px">
+              <span v-if="missingCodes.includes(f.code)" class="pill warn" style="margin-left: 8px">
                 Needs input
               </span>
             </label>
 
-            <textarea v-if="f.type === 'long_text'" v-model="dealValues[f.code]" />
+            <textarea
+              v-if="f.type === 'long_text'"
+              :id="`field-${f.code}`"
+              v-model="dealValues[f.code]"
+            />
             <input
               v-else-if="f.type === 'date'"
+              :id="`field-${f.code}`"
               v-model="dealValues[f.code]"
               type="date"
             />
             <input
               v-else-if="f.type === 'currency' || f.type === 'percent'"
+              :id="`field-${f.code}`"
               v-model="dealValues[f.code]"
               type="number"
               :placeholder="f.type === 'percent' ? 'Enter % (e.g. 5 or 10)' : 'e.g. 638000'"
             />
-            <input v-else v-model="dealValues[f.code]" type="text" />
+            <input v-else :id="`field-${f.code}`" v-model="dealValues[f.code]" type="text" />
 
             <div v-if="extractedQuotes[f.code]" class="quote-chip">
               <span v-if="extractedQuotes[f.code].quoteVerified">
-                Quoted: "{{ extractedQuotes[f.code].quote }}"
+                From your notes: "{{ extractedQuotes[f.code].quote }}"
               </span>
               <span v-else style="color: var(--danger-text)">
-                Unverified quote — please check manually
+                Couldn't confirm this from your notes — please double-check
               </span>
             </div>
 
             <div
               v-if="f.type === 'percent' && retainageReferences.length > 0"
               class="muted"
-              style="font-size: 0.8rem; margin-top: 6px"
+              style="font-size: var(--text-xs); margin-top: 8px"
             >
-              <strong>Reference only (not a default):</strong>
+              <strong>Used on past contracts (not filled in automatically):</strong>
               <span v-for="(r, idx) in retainageReferences" :key="r.doc">
                 {{ idx > 0 ? ' · ' : ' ' }}
                 {{ r.projectName }}: <strong>{{ r.value }}%</strong>
@@ -552,9 +830,9 @@ async function handleGenerate() {
           </div>
         </div>
 
-        <div v-if="derivedPreview.length > 0" class="card" style="margin-top: 18px; background: #fafbfc">
-          <strong style="font-size: 0.9rem">Computed deterministically by code (never AI):</strong>
-          <ul class="muted" style="margin: 8px 0 0; padding-left: 18px">
+        <div v-if="derivedPreview.length > 0" class="card" style="margin-top: 24px; background: var(--surface-subtle)">
+          <strong style="font-size: var(--text-sm)">Formatted automatically for Word:</strong>
+          <ul class="muted" style="margin: 8px 0 0; padding-left: 24px">
             <li v-for="item in derivedPreview" :key="item.label">
               <strong>{{ item.label }}:</strong> {{ item.value }}
             </li>
@@ -562,9 +840,10 @@ async function handleGenerate() {
         </div>
 
         <div class="actions">
-          <button class="btn" @click="step = 2">Back</button>
+          <button class="btn" :disabled="loading" @click="step = 2">Back</button>
           <button class="btn primary" :disabled="loading" @click="handleGenerate">
-            {{ loading ? 'Generating & verifying...' : 'Generate & Check Contract' }}
+            <span v-if="loadingAction === 'generating'" class="spinner" aria-hidden="true" />
+            {{ loadingAction === 'generating' ? 'Creating & checking contract...' : 'Create & Check Contract' }}
           </button>
         </div>
       </div>
@@ -572,30 +851,39 @@ async function handleGenerate() {
 
     <!-- STEP 4 -->
     <section v-if="step === 4 && generated">
-      <div class="banner" :class="generated.integrityCheck.passed ? 'ok' : 'danger'">
-        <strong v-if="generated.integrityCheck.passed">
-          Legal Integrity Verified:
-        </strong>
-        <strong v-else>Legal Integrity Warning:</strong>
-        {{ generated.integrityCheck.checkedBlocks }} blocks checked —
-        {{ generated.integrityCheck.mismatches.length }} mismatches in locked legal text.
-      </div>
-
-      <div v-if="generated.validationWarnings.length > 0" class="banner warn">
-        <div v-for="w in generated.validationWarnings" :key="w.code">
-          <strong>Warning:</strong> {{ w.message }}
-        </div>
-      </div>
-
       <div class="card">
-        <h2>Comparison vs last contract on this project</h2>
+        <h2 ref="stepHeadingRef" tabindex="-1" class="step-heading">Review &amp; download your contract</h2>
+        <p class="step-subtitle">
+          Check that locked legal wording stayed intact, review any changes from your last contract on this project, and download your Word file.
+        </p>
+
+        <div class="banner" :class="generated.integrityCheck.passed ? 'ok' : 'danger'" style="margin-top: 16px">
+          <strong v-if="generated.integrityCheck.passed">
+            Legal wording verified:
+          </strong>
+          <strong v-else>Legal wording check found a difference:</strong>
+          {{ generated.integrityCheck.checkedBlocks }} locked paragraphs checked —
+          {{ generated.integrityCheck.mismatches.length === 0
+            ? 'every word matches your original contracts.'
+            : `${generated.integrityCheck.mismatches.length} difference(s) found.` }}
+        </div>
+
+        <div v-if="generated.validationWarnings.length > 0" class="banner warn">
+          <div v-for="w in generated.validationWarnings" :key="w.code">
+            <strong>Please check:</strong> {{ w.message }}
+          </div>
+        </div>
+
+        <h3 style="margin: 24px 0 8px; font-size: var(--text-base)">
+          Changes compared to your last contract on this project
+        </h3>
         <p v-if="generated.comparedAgainstDoc" class="muted">
           Compared against <code>{{ generated.comparedAgainstDoc }}</code>.
         </p>
         <p v-else class="muted">No previous contract found for this project.</p>
 
         <div v-if="generated.deviations.length === 0" class="pill ok">
-          No deviations from the last contract on this project
+          Matches your last contract on this project
         </div>
         <div v-else>
           <div v-for="d in generated.deviations" :key="d.code" class="banner warn">
@@ -607,12 +895,12 @@ async function handleGenerate() {
           <a :href="generated.downloadUrl" class="btn primary" download>
             Download {{ generated.fileName }}
           </a>
-          <button class="btn" @click="step = 3">Edit Deal Details</button>
+          <button class="btn" @click="step = 3">Back to deal details</button>
         </div>
       </div>
 
       <div class="card">
-        <h2>Document Preview (Header, Body &amp; Footer)</h2>
+        <h2>Contract preview (header, body &amp; footer)</h2>
         <div class="doc-paper">
           <div class="doc-header">
             <div v-for="(h, i) in generated.preview.headers" :key="i">{{ h }}</div>
@@ -626,7 +914,7 @@ async function handleGenerate() {
                 </td>
               </tr>
             </table>
-            <p v-else-if="blk.text.trim()" style="margin: 0 0 10px">{{ blk.text }}</p>
+            <p v-else-if="blk.text.trim()" style="margin: 0 0 8px">{{ blk.text }}</p>
           </div>
 
           <div class="doc-footer">
@@ -635,5 +923,6 @@ async function handleGenerate() {
         </div>
       </div>
     </section>
+    </main>
   </div>
 </template>

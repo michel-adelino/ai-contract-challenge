@@ -1,8 +1,74 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { SuperDocClient, type SuperDocDocument } from '@superdoc/sdk';
 import type { SlotRegion } from '@contract/shared';
+
+const require = createRequire(import.meta.url);
+
+const PLATFORM_PACKAGES: Record<string, { pkg: string; bin: string }> = {
+  'darwin-arm64': { pkg: '@superdoc/sdk-darwin-arm64', bin: 'bin/superdoc' },
+  'darwin-x64': { pkg: '@superdoc/sdk-darwin-x64', bin: 'bin/superdoc' },
+  'linux-x64': { pkg: '@superdoc/sdk-linux-x64', bin: 'bin/superdoc' },
+  'linux-arm64': { pkg: '@superdoc/sdk-linux-arm64', bin: 'bin/superdoc' },
+  'win32-x64': { pkg: '@superdoc/sdk-windows-x64', bin: 'bin/superdoc.exe' },
+};
+
+export interface SuperDocBinaryStatus {
+  ok: boolean;
+  platformKey: string;
+  expectedPackage: string | null;
+  binaryPath: string | null;
+  message: string;
+}
+
+export function checkSuperDocBinary(
+  platform: string = process.platform,
+  arch: string = process.arch,
+): SuperDocBinaryStatus {
+  const platformKey = `${platform}-${arch}`;
+  const spec = PLATFORM_PACKAGES[platformKey];
+  if (!spec) {
+    return {
+      ok: false,
+      platformKey,
+      expectedPackage: null,
+      binaryPath: null,
+      message: `SuperDoc CLI does not ship a prebuilt binary for ${platformKey}. Supported platforms: ${Object.keys(PLATFORM_PACKAGES).join(', ')}.`,
+    };
+  }
+
+  try {
+    const pkgJsonPath = require.resolve(`${spec.pkg}/package.json`);
+    const binaryPath = path.join(path.dirname(pkgJsonPath), spec.bin);
+    if (fsSync.existsSync(binaryPath)) {
+      return {
+        ok: true,
+        platformKey,
+        expectedPackage: spec.pkg,
+        binaryPath,
+        message: `SuperDoc CLI binary ready (${spec.pkg})`,
+      };
+    }
+    return {
+      ok: false,
+      platformKey,
+      expectedPackage: spec.pkg,
+      binaryPath,
+      message: `SuperDoc package ${spec.pkg} is installed, but the binary at ${binaryPath} is missing. Reinstall with: npm install --include=optional`,
+    };
+  } catch {
+    return {
+      ok: false,
+      platformKey,
+      expectedPackage: spec.pkg,
+      binaryPath: null,
+      message: `Missing optional package ${spec.pkg} for ${platformKey}. Ensure optional dependencies are enabled (do not use --omit=optional) and you have ~200 MB free disk space, then run: npm install --include=optional`,
+    };
+  }
+}
 
 export interface ExtractedUnit {
   region: SlotRegion;
