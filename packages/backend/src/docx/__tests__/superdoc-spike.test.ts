@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import JSZip from 'jszip';
 import { SuperDocClient } from '@superdoc/sdk';
+import { checkSuperDocBinary } from '../superdoc-service.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../../..');
 const SAMPLE_DOC = path.join(REPO_ROOT, 'docs/subcontract-palmetto-drywall.docx');
@@ -17,6 +18,22 @@ describe('Milestone 0 Spike: @superdoc/sdk body, tables, and headerFooterPart', 
     if (tempDir) {
       await fs.rm(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it('checkSuperDocBinary verifies the current platform binary and reports clear guidance for missing platforms', () => {
+    const current = checkSuperDocBinary();
+    expect(current.ok).toBe(true);
+    expect(current.expectedPackage).toBeTruthy();
+    expect(current.binaryPath).toBeTruthy();
+
+    const unsupported = checkSuperDocBinary('freebsd', 'x64');
+    expect(unsupported.ok).toBe(false);
+    expect(unsupported.message).toContain('freebsd-x64');
+
+    const missingOtherPlatform = checkSuperDocBinary('win32', 'x64');
+    expect(missingOtherPlatform.ok).toBe(false);
+    expect(missingOtherPlatform.expectedPackage).toBe('@superdoc/sdk-windows-x64');
+    expect(missingOtherPlatform.message).toContain('npm install --include=optional');
   });
 
   it('opens Palmetto Drywall, reads body + headerFooterPart, edits all regions, and saves valid docx', async () => {
