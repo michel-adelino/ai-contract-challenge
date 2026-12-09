@@ -42,10 +42,15 @@ export async function getSuperDocClient(): Promise<SuperDocClient> {
   if (sharedClient) return sharedClient;
   if (clientConnecting) return clientConnecting;
   clientConnecting = (async () => {
-    const client = new SuperDocClient({ user: { name: 'contracts-connected' } });
-    await client.connect();
-    sharedClient = client;
-    return client;
+    try {
+      const client = new SuperDocClient({ user: { name: 'contracts-connected' } });
+      await client.connect();
+      sharedClient = client;
+      return client;
+    } catch (err) {
+      clientConnecting = null;
+      throw err;
+    }
   })();
   return clientConnecting;
 }
