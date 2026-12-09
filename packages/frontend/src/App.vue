@@ -33,7 +33,20 @@ import {
 const BAYSIDE_BRIEF_TEXT =
   'Bayside Concrete Co. for the Lakewood Elementary School Addition project. Scope: concrete foundations and slab on grade. Contract sum: $638,000. Start: July 13, 2026. Completion: November 20, 2026. Signer: Luis Ferreira, Owner. Address: 5100 Gandy Blvd, Tampa, FL 33611. License: CGC1533310.';
 
+const WORKFLOW_STEPS: Array<{ num: 1 | 2 | 3 | 4; label: string }> = [
+  { num: 1, label: 'Upload & Compare' },
+  { num: 2, label: 'Confirm Blanks' },
+  { num: 3, label: 'Enter Deal Details' },
+  { num: 4, label: 'Review & Download' },
+];
+
 const step = ref<1 | 2 | 3 | 4>(1);
+
+function goToStep(target: 1 | 2 | 3 | 4) {
+  if (target < step.value && !loading.value) {
+    step.value = target;
+  }
+}
 const loading = ref(false);
 const errorMsg = ref<string | null>(null);
 
@@ -52,6 +65,13 @@ interface EditableFieldRow {
 
 const fieldRows = ref<EditableFieldRow[]>([]);
 const confirmedFields = ref<ConfirmedField[]>([]);
+
+// Step 1 state
+const fileInputRef = ref<HTMLInputElement | null>(null);
+const selectedFiles = ref<File[]>([]);
+const skippedFiles = ref<Array<{ name: string; reason: string }>>([]);
+const isDragging = ref(false);
+let dragDepth = 0;
 
 // Step 3 state
 const dealNotes = ref('');
@@ -99,17 +119,92 @@ async function handleLoadSamples() {
   }
 }
 
-async function handleFileUpload(ev: Event) {
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isDocxFile(file: File): boolean {
+  return file.name.toLowerCase().endsWith('.docx');
+}
+
+function addIncomingFiles(incoming: File[]) {
+  const skipped: Array<{ name: string; reason: string }> = [];
+  const next = [...selectedFiles.value];
+
+  for (const file of incoming) {
+    if (!isDocxFile(file)) {
+      skipped.push({
+        name: file.name,
+        reason: 'only Word (.docx) files are supported',
+      });
+      continue;
+    }
+    const alreadyAdded = next.some((f) => f.name === file.name && f.size === file.size);
+    if (!alreadyAdded) {
+      next.push(file);
+    }
+  }
+
+  selectedFiles.value = next;
+  skippedFiles.value = skipped;
+  if (next.length >= 2) {
+    errorMsg.value = null;
+  }
+}
+
+function removeSelectedFile(index: number) {
+  selectedFiles.value = selectedFiles.value.filter((_, i) => i !== index);
+}
+
+function openFilePicker() {
+  fileInputRef.value?.click();
+}
+
+function handleFileInputChange(ev: Event) {
   const input = ev.target as HTMLInputElement;
   const files = Array.from(input.files ?? []);
-  if (files.length < 2) {
-    errorMsg.value = 'Please select at least 2 existing Word (.docx) contracts to compare.';
+  if (files.length > 0) {
+    addIncomingFiles(files);
+  }
+  input.value = '';
+}
+
+function handleDragEnter() {
+  dragDepth += 1;
+  isDragging.value = true;
+}
+
+function handleDragOver() {
+  isDragging.value = true;
+}
+
+function handleDragLeave() {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) {
+    isDragging.value = false;
+  }
+}
+
+function handleDrop(ev: DragEvent) {
+  dragDepth = 0;
+  isDragging.value = false;
+  const files = Array.from(ev.dataTransfer?.files ?? []);
+  if (files.length > 0) {
+    addIncomingFiles(files);
+  }
+}
+
+async function handleCompareSelected() {
+  if (selectedFiles.value.length < 2) {
+    errorMsg.value = 'Please add at least 2 Word (.docx) contracts to compare.';
     return;
   }
   loading.value = true;
   errorMsg.value = null;
   try {
-    const res = await analyzeUploadedDocs(files);
+    const res = await analyzeUploadedDocs(selectedFiles.value);
     analysis.value = res;
     initFieldRows(res);
     step.value = 2;
@@ -332,20 +427,35 @@ async function handleGenerate() {
       </div>
     </header>
 
-    <div class="stepper">
-      <div class="step" :class="{ active: step === 1, done: step > 1 }">
-        1. Upload &amp; Compare
-      </div>
-      <div class="step" :class="{ active: step === 2, done: step > 2 }">
-        2. Confirm Blanks
-      </div>
-      <div class="step" :class="{ active: step === 3, done: step > 3 }">
-        3. Enter Deal Details
-      </div>
-      <div class="step" :class="{ active: step === 4 }">
-        4. Review &amp; Download
-      </div>
-    </div>
+    <nav class="stepper" aria-label="Contract workflow steps">
+      <ol class="stepper-list">
+        <li
+          v-for="s in WORKFLOW_STEPS"
+          :key="s.num"
+          class="stepper-item"
+          :class="{
+            active: step === s.num,
+            done: step > s.num,
+            future: step < s.num,
+          }"
+        >
+          <button
+            type="button"
+            class="stepper-btn"
+            :data-testid="`step-btn-${s.num}`"
+            :disabled="step <= s.num"
+            :aria-current="step === s.num ? 'step' : undefined"
+            @click="goToStep(s.num)"
+          >
+            <span class="stepper-circle" aria-hidden="true">
+              <span v-if="step > s.num" class="stepper-check">✓</span>
+              <span v-else>{{ s.num }}</span>
+            </span>
+            <span class="stepper-label">{{ s.label }}</span>
+          </button>
+        </li>
+      </ol>
+    </nav>
 
     <div v-if="errorMsg" class="banner danger">{{ errorMsg }}</div>
 
@@ -357,25 +467,103 @@ async function handleGenerate() {
         same across all files is locked; text that changes becomes a blank you fill in.
       </p>
 
-      <div class="actions">
+      <input
+        ref="fileInputRef"
+        data-testid="file-input"
+        type="file"
+        accept=".docx"
+        multiple
+        style="display: none"
+        @change="handleFileInputChange"
+      />
+      <div
+        data-testid="dropzone"
+        class="dropzone"
+        :class="{ 'drag-over': isDragging }"
+        role="button"
+        tabindex="0"
+        aria-label="Drag your past subcontracts here, or click to choose files"
+        @click="openFilePicker"
+        @keydown.enter.prevent="openFilePicker"
+        @keydown.space.prevent="openFilePicker"
+        @dragenter.prevent="handleDragEnter"
+        @dragover.prevent="handleDragOver"
+        @dragleave.prevent="handleDragLeave"
+        @drop.prevent="handleDrop"
+      >
+        <p class="dropzone-title">
+          Drag your past subcontracts here, or click to choose files
+        </p>
+        <p class="dropzone-hint">
+          Word (.docx) files only — add at least 2 files to compare
+        </p>
+      </div>
+
+      <div
+        v-if="skippedFiles.length > 0"
+        data-testid="skipped-files-notice"
+        class="banner warn"
+        role="alert"
+        style="margin-top: 12px"
+      >
+        <strong>Some files were skipped:</strong>
+        <ul class="skipped-list">
+          <li v-for="item in skippedFiles" :key="item.name">
+            <code>{{ item.name }}</code> — {{ item.reason }}.
+          </li>
+        </ul>
+      </div>
+
+      <ul
+        v-if="selectedFiles.length > 0"
+        data-testid="selected-files-list"
+        class="file-list"
+      >
+        <li
+          v-for="(file, idx) in selectedFiles"
+          :key="`${file.name}-${file.size}`"
+          class="file-item"
+        >
+          <div class="file-meta">
+            <span class="file-name">{{ file.name }}</span>
+            <span class="file-size">{{ formatFileSize(file.size) }}</span>
+          </div>
+          <button
+            type="button"
+            class="btn file-remove-btn"
+            :data-testid="`remove-file-${idx}`"
+            :aria-label="`Remove ${file.name}`"
+            @click="removeSelectedFile(idx)"
+          >
+            Remove
+          </button>
+        </li>
+      </ul>
+
+      <div class="actions" style="margin-top: 16px">
+        <button
+          data-testid="compare-btn"
+          class="btn primary"
+          :disabled="loading || selectedFiles.length < 2"
+          @click="handleCompareSelected"
+        >
+          {{ loading ? 'Comparing contracts...' : 'Compare' }}
+        </button>
+        <span v-if="selectedFiles.length === 1" class="muted" style="font-size: 0.85rem">
+          Add 1 more .docx file to enable Compare.
+        </span>
+      </div>
+
+      <div class="secondary-option">
+        <span class="muted">Want to try it right away without your own files?</span>
         <button
           data-testid="load-samples-btn"
-          class="btn primary"
+          class="btn"
           :disabled="loading"
           @click="handleLoadSamples"
         >
-          {{ loading ? 'Comparing contracts...' : 'Load Northgate sample contracts (3 files)' }}
+          {{ loading ? 'Comparing contracts...' : 'Load Northgate sample contracts' }}
         </button>
-        <label class="btn">
-          Upload your own .docx files
-          <input
-            type="file"
-            accept=".docx"
-            multiple
-            style="display: none"
-            @change="handleFileUpload"
-          />
-        </label>
       </div>
     </section>
 
@@ -478,7 +666,7 @@ async function handleGenerate() {
             Paste Bayside Concrete brief
           </button>
           <button
-            class="btn primary"
+            class="btn"
             :disabled="loading || !dealNotes.trim()"
             @click="handleExtractNotes"
           >
