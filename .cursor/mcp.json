@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "superdoc": {
+      "command": "npx",
+      "args": ["@superdoc/mcp"],
+      "env": { "MCP_PRESET": "core" }
+    }
+  }
+}
