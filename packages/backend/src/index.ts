@@ -10,7 +10,7 @@ const superdocCheck = checkSuperDocBinary();
 app.listen(PORT, () => {
   console.log(`[api] Contracts Connected API listening on http://localhost:${PORT}`);
   console.log(
-    `[api] Gemini AI: ${process.env.GEMINI_API_KEY ? `enabled (${process.env.GEMINI_MODEL || 'gemini-3.8-flash'})` : 'disabled (manual fallback mode)'}`,
+    `[api] Gemini AI: ${process.env.GEMINI_API_KEY ? `enabled (${process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'})` : 'disabled (manual fallback mode)'}`,
   );
   if (superdocCheck.ok) {
     console.log(`[api] ${superdocCheck.message}`);

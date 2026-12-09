@@ -261,4 +261,171 @@ describe('Milestone 4: Vue 3 4-step workflow', () => {
     expect(step1Btn.attributes('aria-current')).toBe('step');
     expect(wrapper.find('[data-testid="dropzone"]').exists()).toBe(true);
   });
+
+  it('applies recorded Gemini label suggestions to the correct rows by span/candidate ID and shows loading & failure states', async () => {
+    const RECORDED_GEMINI_LABEL_FIXTURE = {
+      aiEnabled: true,
+      model: 'gemini-3.5-flash-lite',
+      // Deliberately out of order relative to fieldCandidates to verify ID-based matching
+      suggestions: [
+        {
+          candidateId: 'field_3',
+          code: 'retainage_percent',
+          label: 'Retainage Percentage',
+          type: 'percent',
+          isCustom: true,
+          confidence: 0.96,
+          reason: 'Percent withheld from progress payments; not in standard catalog.',
+        },
+        {
+          candidateId: 'field_1',
+          code: 'selling_company_name',
+          label: 'Subcontractor Name',
+          type: 'text',
+          isCustom: false,
+          confidence: 0.99,
+          reason: 'Matches subcontractor legal company names across documents.',
+        },
+        {
+          candidateId: 'field_2',
+          code: 'scope_amount',
+          label: 'Contract Sum',
+          type: 'currency',
+          isCustom: false,
+          confidence: 0.98,
+          reason: 'Matches total subcontract dollar amounts.',
+        },
+      ],
+    };
+
+    let resolveLabelCall: ((value: any) => void) | null = null;
+    let labelCallCount = 0;
+
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.includes('/api/health')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'ok',
+            aiEnabled: true,
+            aiModel: 'gemini-3.5-flash-lite',
+            superdocReady: true,
+          }),
+        };
+      }
+      if (url.includes('/api/catalog')) {
+        return {
+          ok: true,
+          json: async () => ({
+            merge_fields: [
+              { code: 'selling_company_name', label: 'Subcontractor Name', type: 'text', description: 'Legal name' },
+              { code: 'scope_amount', label: 'Contract Sum', type: 'currency', description: 'Total value' },
+            ],
+          }),
+        };
+      }
+      if (url.includes('/api/templates/analyze')) {
+        return {
+          ok: true,
+          json: async () => ({
+            templateId: 'tpl_fixture',
+            baseDocName: 'a.docx',
+            documents: ['a.docx', 'b.docx'],
+            lockedBlocks: [],
+            fieldCandidates: [
+              {
+                candidateId: 'field_1',
+                observedByDoc: { 'a.docx': 'Gulfstream Mechanical, LLC', 'b.docx': 'Palmetto Drywall & Framing Co.' },
+                contextSnippets: ['between Northgate and Gulfstream'],
+                inferredType: 'text',
+                occurrences: [],
+                totalDocs: 2,
+              },
+              {
+                candidateId: 'field_2',
+                observedByDoc: { 'a.docx': '$1,245,000.00', 'b.docx': '$412,500.00' },
+                contextSnippets: ['Subcontract Sum of $1,245,000.00'],
+                inferredType: 'currency',
+                occurrences: [],
+                totalDocs: 2,
+              },
+              {
+                candidateId: 'field_3',
+                observedByDoc: { 'a.docx': 'five percent (5%)', 'b.docx': 'ten percent (10%)' },
+                contextSnippets: ['retainage of five percent (5%)'],
+                inferredType: 'percent',
+                occurrences: [],
+                totalDocs: 2,
+              },
+            ],
+            projectPresets: [],
+            summary: {
+              totalBlocks: 10,
+              fullyLockedBlocks: 7,
+              variableCandidates: 3,
+              totalOccurrences: 3,
+              includesHeadersAndFooters: true,
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/templates/tpl_fixture/label')) {
+        labelCallCount += 1;
+        if (labelCallCount === 1) {
+          return new Promise((resolve) => {
+            resolveLabelCall = resolve;
+          });
+        }
+        // Second call simulates backend HTTP 200 fallback when Gemini returns an error
+        return {
+          ok: true,
+          json: async () => ({
+            aiEnabled: true,
+            model: 'gemini-3.5-flash-lite',
+            suggestions: [],
+            fallbackReason: 'Gemini labelling failed: 404 model not found',
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    // Advance to Step 2
+    await wrapper.find('[data-testid="load-samples-btn"]').trigger('click');
+    await flushPromises();
+
+    // Click "Suggest names with AI" -> loading state visible while pending
+    const aiBtn = wrapper.find('[data-testid="ai-label-btn"]');
+    await aiBtn.trigger('click');
+    expect(aiBtn.text()).toContain('Suggesting blank names...');
+    expect((aiBtn.element as HTMLButtonElement).disabled).toBe(true);
+
+    // Resolve with recorded Gemini fixture
+    resolveLabelCall!({ ok: true, json: async () => RECORDED_GEMINI_LABEL_FIXTURE });
+    await flushPromises();
+
+    // Verify each row was updated by matching candidateId (span ID), NOT array position
+    const row1 = wrapper.find('[data-testid="field-row-field_1"]');
+    const row2 = wrapper.find('[data-testid="field-row-field_2"]');
+    const row3 = wrapper.find('[data-testid="field-row-field_3"]');
+
+    expect(row1.text()).toContain('Subcontractor Name');
+    expect((row1.find('select').element as HTMLSelectElement).value).toBe('selling_company_name');
+    expect(row2.text()).toContain('Contract Sum');
+    expect((row2.find('select').element as HTMLSelectElement).value).toBe('scope_amount');
+    expect(row3.text()).toContain('Retainage Percentage');
+    expect((row3.find('select').element as HTMLSelectElement).value).toBe('__custom__');
+    expect((row3.find('input[type="text"]').element as HTMLInputElement).value).toBe('Retainage Percentage');
+
+    // Second click returns empty suggestions + fallbackReason -> plain-language error shown
+    await aiBtn.trigger('click');
+    await flushPromises();
+
+    const banner = wrapper.find('.banner.danger');
+    expect(banner.exists()).toBe(true);
+    expect(banner.text()).toContain('AI suggestions are unavailable right now. You can name the blanks yourself.');
+  });
 });
