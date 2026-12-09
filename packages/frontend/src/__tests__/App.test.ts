@@ -97,7 +97,8 @@ describe('Milestone 4: Vue 3 4-step workflow', () => {
     const wrapper = mount(App);
     await flushPromises();
 
-    expect(wrapper.text()).toContain('Manual Mode');
+    expect(wrapper.text()).toContain('AI help: off');
+    expect(wrapper.text()).not.toContain('GEMINI_API_KEY');
     expect(wrapper.text()).toContain('Drag your past subcontracts here, or click to choose files');
     expect(wrapper.text()).toContain('Load Northgate sample contracts');
 
@@ -108,7 +109,46 @@ describe('Milestone 4: Vue 3 4-step workflow', () => {
 
     // Should advance to Step 2 (Confirm Blanks)
     expect(wrapper.text()).toContain('Confirm what changes');
-    expect(wrapper.text()).toContain('Locked legal text');
+    expect(wrapper.text()).toContain('Locked legal wording');
+  });
+
+  it('shows "AI help: on" with the model name in a tooltip and displays plain-language errors', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.includes('/api/health')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'ok',
+            aiEnabled: true,
+            aiModel: 'gemini-3.8-flash',
+            superdocReady: true,
+          }),
+        };
+      }
+      if (url.includes('/api/catalog')) {
+        return { ok: true, json: async () => ({ merge_fields: [] }) };
+      }
+      if (url.includes('/api/templates/analyze')) {
+        throw new Error('Failed to fetch');
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    const badge = wrapper.find('[data-testid="ai-status-badge"]');
+    expect(badge.text()).toBe('AI help: on');
+    expect(badge.attributes('title')).toContain('gemini-3.8-flash');
+
+    // Triggering a network failure shows a plain-language message, never raw "Failed to fetch"
+    await wrapper.find('[data-testid="load-samples-btn"]').trigger('click');
+    await flushPromises();
+
+    const banner = wrapper.find('.banner.danger');
+    expect(banner.exists()).toBe(true);
+    expect(banner.text()).toContain("Couldn't reach the contract service");
+    expect(banner.text()).not.toContain('Failed to fetch');
   });
 
   it('supports drag-and-drop highlight, keyboard activation, skips non-.docx files, lists chosen files with remove, and enables Compare at >= 2 files', async () => {
