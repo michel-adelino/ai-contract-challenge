@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "superdoc": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@superdoc/mcp@1.23.0"
+      ],
+      "env": {
+        "MCP_PRESET": "core"
+      }
+    }
+  }
+}
