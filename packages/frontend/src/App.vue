@@ -92,7 +92,7 @@ function formatFriendlyError(
     case 'compare':
       return "We couldn't compare those Word files. Make sure you chose at least 2 valid Word (.docx) contracts from the same template, then try again.";
     case 'ai-labels':
-      return "AI suggestions aren't available right now. You can still name each blank yourself and continue.";
+      return 'AI suggestions are unavailable right now. You can name the blanks yourself.';
     case 'confirm':
       return "We couldn't save your blank names. Make sure every blank has a name, then try again.";
     case 'extract':
@@ -282,21 +282,24 @@ async function handleAiLabel() {
   errorMsg.value = null;
   try {
     const res = await requestAiLabels(analysis.value.templateId);
-    if (res.suggestions.length > 0) {
-      const byId = new Map(res.suggestions.map((s) => [s.candidateId, s]));
-      fieldRows.value = fieldRows.value.map((row) => {
-        const s = byId.get(row.candidateId);
-        if (!s) return row;
-        return {
-          ...row,
-          code: s.code,
-          label: s.label,
-          type: s.type,
-          isCustom: s.isCustom,
-          aiReason: s.reason,
-        };
-      });
+    if (res.suggestions.length === 0) {
+      errorMsg.value =
+        'AI suggestions are unavailable right now. You can name the blanks yourself.';
+      return;
     }
+    const byId = new Map(res.suggestions.map((s) => [s.candidateId, s]));
+    fieldRows.value = fieldRows.value.map((row) => {
+      const s = byId.get(row.candidateId);
+      if (!s) return row;
+      return {
+        ...row,
+        code: s.code,
+        label: s.label,
+        type: s.type,
+        isCustom: s.isCustom,
+        aiReason: s.reason,
+      };
+    });
   } catch (err) {
     errorMsg.value = formatFriendlyError('ai-labels', err);
   } finally {
@@ -348,6 +351,11 @@ async function handleExtractNotes() {
   errorMsg.value = null;
   try {
     const res = await extractFromNotes(analysis.value.templateId, dealNotes.value);
+    if (res.extracted.length === 0 && res.fallbackReason) {
+      errorMsg.value =
+        "We couldn't read those notes automatically right now. You can still fill in the details below yourself.";
+      return;
+    }
     const quoteMap: Record<string, ExtractedValue> = {};
     for (const item of res.extracted) {
       quoteMap[item.code] = item;
@@ -651,6 +659,7 @@ async function handleGenerate() {
 
         <div v-if="health?.aiEnabled" class="actions" style="margin-bottom: 16px">
           <button
+            data-testid="ai-label-btn"
             class="btn"
             :disabled="loading"
             @click="handleAiLabel"
@@ -660,7 +669,12 @@ async function handleGenerate() {
           </button>
         </div>
 
-        <div v-for="row in fieldRows" :key="row.candidateId" class="field-row">
+        <div
+          v-for="row in fieldRows"
+          :key="row.candidateId"
+          :data-testid="`field-row-${row.candidateId}`"
+          class="field-row"
+        >
           <div>
             <strong>{{ row.label }}</strong>
             <div class="muted" style="font-size: var(--text-xs)">
