@@ -1,6 +1,6 @@
-# Implementation Plan — First Contract in 10 Minutes
+# Implementation Plan — First Contract
 
-> **Goal:** Take Renee Castillo (Operations Manager at Northgate Builders, Inc.) from her folder of existing Word subcontracts (`docs/`) to a verified, ready-to-send Bayside Concrete `.docx` subcontract in ~10 minutes, while protecting approved legal language (Priya) and surfacing deviations from standard terms (Marcus).
+> **Goal:** Take Renee Castillo (Operations Manager at Northgate Builders, Inc.) from her folder of existing Word subcontracts (`docs/`) to a verified, ready-to-send Bayside Concrete `.docx` subcontract, while protecting approved legal language (Priya) and surfacing deviations from standard terms (Marcus).
 >
 > **Time budget:** ~6 hours total (strict TDD: tests written before implementation in every milestone).
 
