@@ -11,7 +11,7 @@ import {
   type ProjectReuseSuggestion,
 } from '@contract/shared';
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 export type GeminiJsonCaller = (params: {
   model: string;
@@ -117,6 +117,7 @@ export async function labelFieldCandidates(params: {
       suggestions: parsed.suggestions,
     };
   } catch (err) {
+    console.error(`[ai] Gemini labelling failed (model=${model}):`, err);
     return {
       aiEnabled: true,
       model,
@@ -258,6 +259,7 @@ export async function extractDealValues(params: {
       projectSuggestion,
     };
   } catch (err) {
+    console.error(`[ai] Gemini extraction failed (model=${model}):`, err);
     return {
       aiEnabled: true,
       model,
