@@ -116,6 +116,12 @@ export function buildOpenApiDocument() {
         description: 'Generated contract metadata, integrity check, deviations, and download URL',
         content: { 'application/json': { schema: GenerateContractResponseSchema } },
       },
+      400: {
+        description: 'Missing or invalid required contract values',
+      },
+      422: {
+        description: 'Locked legal text integrity check failed; no artifact stored',
+      },
     },
   });
 

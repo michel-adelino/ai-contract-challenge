@@ -9,7 +9,8 @@
     "dev": "concurrently --kill-others-on-fail -n api,web -c blue,green \"npm run dev --workspace=@contract/backend\" \"npm run dev --workspace=@contract/frontend\"",
     "test": "npm run test --workspace=@contract/shared && npm run test --workspace=@contract/backend && npm run test --workspace=@contract/frontend",
     "build": "npm run build --workspace=@contract/shared && npm run build --workspace=@contract/backend && npm run build --workspace=@contract/frontend",
-    "typecheck": "npm run typecheck --workspace=@contract/shared && npm run typecheck --workspace=@contract/backend && npm run typecheck --workspace=@contract/frontend"
+    "typecheck": "npm run typecheck --workspace=@contract/shared && npm run typecheck --workspace=@contract/backend && npm run typecheck --workspace=@contract/frontend",
+    "generate:bayside": "npm run generate:bayside --workspace=@contract/backend"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

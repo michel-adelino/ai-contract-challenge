@@ -1,6 +1,13 @@
 import { describe, it, expect, afterAll } from 'vitest';
 import path from 'node:path';
-import { diffStrings, analyzeDocuments } from '../diff-engine.js';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import JSZip from 'jszip';
+import {
+  diffStrings,
+  analyzeDocuments,
+  TemplateStructureMismatchError,
+} from '../diff-engine.js';
 import { disposeSuperDocClient } from '../../docx/superdoc-service.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../../..');
@@ -58,6 +65,26 @@ describe('Milestone 1: Deterministic multi-doc diff engine', () => {
         'Nine Hundred Fifty-Six Thousand Two Hundred and 00/100 Dollars',
       );
       expect(res.slots[1].values[0]).toBe('$956,200.00');
+    });
+
+    it('always produces staticSegments of length slots.length + 1 even when a block starts or ends with a slot', () => {
+      const startsWithSlot = diffStrings([
+        'Palmetto Drywall & Framing Co.\tPage 1 of 1',
+        'Gulfstream Mechanical, LLC\tPage 1 of 1',
+      ]);
+      expect(startsWithSlot.slots).toHaveLength(1);
+      expect(startsWithSlot.staticSegments).toHaveLength(2);
+      expect(startsWithSlot.staticSegments[0]).toBe('');
+      expect(startsWithSlot.staticSegments[1]).toBe('\tPage 1 of 1');
+
+      const endsWithSlot = diffStrings([
+        'Project: Lakewood Elementary School Addition',
+        'Project: Riverside Medical Office Building',
+      ]);
+      expect(endsWithSlot.slots).toHaveLength(1);
+      expect(endsWithSlot.staticSegments).toHaveLength(2);
+      expect(endsWithSlot.staticSegments[0]).toBe('Project: ');
+      expect(endsWithSlot.staticSegments[1]).toBe('');
     });
   });
 
@@ -123,6 +150,28 @@ describe('Milestone 1: Deterministic multi-doc diff engine', () => {
       // Project presets: Lakewood (Palmetto) and Riverside (latest = Gulfstream)
       expect(analysis.projectPresets.some((p) => p.projectName === 'Lakewood Elementary School Addition')).toBe(true);
       expect(analysis.projectPresets.some((p) => p.projectName === 'Riverside Medical Office Building')).toBe(true);
+    });
+
+    it('throws TemplateStructureMismatchError when uploaded contracts do not share the same document structure', async () => {
+      const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-struct-mismatch-'));
+      try {
+        const extraParaPath = path.join(tmpDir, 'different-structure.docx');
+        const raw = await fs.readFile(SAMPLE_PATHS[1]);
+        const zip = await JSZip.loadAsync(raw);
+        const docXml = await zip.file('word/document.xml')!.async('string');
+        const mutated = docXml.replace(
+          '</w:body>',
+          '<w:p><w:r><w:t>Extra clause not present in template.</w:t></w:r></w:p></w:body>',
+        );
+        zip.file('word/document.xml', mutated);
+        await fs.writeFile(extraParaPath, await zip.generateAsync({ type: 'nodebuffer' }));
+
+        await expect(
+          analyzeDocuments([SAMPLE_PATHS[0], extraParaPath], ['base.docx', 'different-structure.docx']),
+        ).rejects.toThrow(TemplateStructureMismatchError);
+      } finally {
+        await fs.rm(tmpDir, { recursive: true, force: true });
+      }
     });
   });
 });

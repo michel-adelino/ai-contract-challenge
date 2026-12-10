@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  parseFlexibleDateToIso,
+  parsePercentNumber,
+  parseUsdNumber,
+} from './formatters/index.js';
 
 export const FieldTypeSchema = z.enum([
   'text',
@@ -73,6 +78,7 @@ export const LockedBlockSchema = z.object({
   rowIndex: z.number().int().nonnegative().optional(),
   columnIndex: z.number().int().nonnegative().optional(),
   partPath: z.string().optional(),
+  paragraphIndex: z.number().int().nonnegative().optional(),
   /** Static text fragments (with variable slots removed/masked) that MUST stay identical */
   staticSegments: z.array(z.string()),
   /** True if the entire paragraph/cell has zero variable slots */
@@ -220,6 +226,7 @@ export const DeviationSchema = z.object({
   standardValue: z.string(),
   actualValue: z.string(),
   message: z.string(),
+  highlighted: z.boolean().optional(),
   acknowledged: z.boolean(),
 });
 export type Deviation = z.infer<typeof DeviationSchema>;
@@ -250,11 +257,64 @@ export const UpdatedLocationSchema = z.object({
 });
 export type UpdatedLocation = z.infer<typeof UpdatedLocationSchema>;
 
+export const NonEmptyFieldValueSchema = z.union([
+  z.string().trim().min(1, 'Value is required'),
+  z.number().finite(),
+]);
+
 export const GenerateContractRequestSchema = z.object({
-  values: z.record(z.string(), z.union([z.string(), z.number()])),
+  values: z.record(z.string(), NonEmptyFieldValueSchema),
   acknowledgedDeviations: z.array(z.string()).default([]),
 });
 export type GenerateContractRequest = z.infer<typeof GenerateContractRequestSchema>;
+
+export function validateFieldValueFormat(
+  type: FieldType,
+  raw: string | number,
+): string | null {
+  const text = String(raw).trim();
+  if (!text) return 'Value is required';
+  try {
+    if (type === 'date') {
+      parseFlexibleDateToIso(text);
+    } else if (type === 'currency') {
+      parseUsdNumber(text);
+    } else if (type === 'percent') {
+      parsePercentNumber(text);
+    }
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : `Invalid ${type} value`;
+  }
+}
+
+export function buildRequiredValuesSchema(confirmedFields: ConfirmedField[]) {
+  const shape: Record<string, z.ZodTypeAny> = {};
+  for (const field of confirmedFields) {
+    if (field.required !== false) {
+      shape[field.code] = NonEmptyFieldValueSchema;
+    }
+  }
+  return z
+    .object(shape)
+    .passthrough()
+    .superRefine((vals, ctx) => {
+      for (const field of confirmedFields) {
+        const raw = (vals as Record<string, unknown>)[field.code];
+        if (raw === undefined || raw === null || String(raw).trim() === '') {
+          continue;
+        }
+        const errMsg = validateFieldValueFormat(field.type, raw as string | number);
+        if (errMsg) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [field.code],
+            message: errMsg,
+          });
+        }
+      }
+    });
+}
 
 export const PreviewBlockSchema = z.object({
   region: SlotRegionSchema,

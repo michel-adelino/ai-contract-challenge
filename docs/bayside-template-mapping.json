@@ -1,0 +1,199 @@
+{
+  "description": "Explicit, human-reviewed field mapping and Bayside Concrete deal values for generating output/subcontract-bayside-concrete.docx from the Northgate Builders subcontract template.",
+  "sourceDocuments": [
+    "subcontract-gulfstream-mechanical.docx",
+    "subcontract-palmetto-drywall.docx",
+    "subcontract-summit-ridge-electric.docx"
+  ],
+  "fields": [
+    {
+      "candidateId": "field_1",
+      "code": "scope_name",
+      "label": "Scope Name",
+      "type": "text",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "scope"
+    },
+    {
+      "candidateId": "field_2",
+      "code": "effective_date",
+      "label": "Effective Date",
+      "type": "date",
+      "isCustom": true,
+      "required": true,
+      "standardDefault": null,
+      "group": "dates"
+    },
+    {
+      "candidateId": "field_3",
+      "code": "selling_company_name",
+      "label": "Subcontractor Name",
+      "type": "text",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "subcontractor"
+    },
+    {
+      "candidateId": "field_4",
+      "code": "selling_company_issuing_office_address",
+      "label": "Subcontractor Address",
+      "type": "address",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "subcontractor"
+    },
+    {
+      "candidateId": "field_5",
+      "code": "project_name",
+      "label": "Project Name",
+      "type": "text",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "project"
+    },
+    {
+      "candidateId": "field_6",
+      "code": "project_number",
+      "label": "Project Number",
+      "type": "text",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "project"
+    },
+    {
+      "candidateId": "field_7",
+      "code": "project_location_address",
+      "label": "Project Address",
+      "type": "address",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "project"
+    },
+    {
+      "candidateId": "field_8",
+      "code": "project_owner_name",
+      "label": "Project Owner",
+      "type": "text",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "project"
+    },
+    {
+      "candidateId": "field_9",
+      "code": "scope_contract_number",
+      "label": "Subcontract Number",
+      "type": "text",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "project"
+    },
+    {
+      "candidateId": "field_10",
+      "code": "selling_company_license_number",
+      "label": "Subcontractor License Number",
+      "type": "text",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "subcontractor"
+    },
+    {
+      "candidateId": "field_11",
+      "code": "scope_description",
+      "label": "Scope Description",
+      "type": "long_text",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "scope"
+    },
+    {
+      "candidateId": "field_12",
+      "code": "scope_amount",
+      "label": "Contract Amount",
+      "type": "currency",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "commercial"
+    },
+    {
+      "candidateId": "field_13",
+      "code": "project_estimated_start_date",
+      "label": "Start Date",
+      "type": "date",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "dates"
+    },
+    {
+      "candidateId": "field_14",
+      "code": "project_estimated_end_date",
+      "label": "Completion Date",
+      "type": "date",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "dates"
+    },
+    {
+      "candidateId": "field_15",
+      "code": "retainage_percent",
+      "label": "Retainage (%)",
+      "type": "percent",
+      "isCustom": true,
+      "required": true,
+      "standardDefault": null,
+      "group": "commercial"
+    },
+    {
+      "candidateId": "field_16",
+      "code": "selling_company_default_signer_name",
+      "label": "Subcontractor Signer Name",
+      "type": "text",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "subcontractor"
+    },
+    {
+      "candidateId": "field_17",
+      "code": "selling_company_default_signer_title",
+      "label": "Subcontractor Signer Title",
+      "type": "text",
+      "isCustom": false,
+      "required": true,
+      "standardDefault": null,
+      "group": "subcontractor"
+    }
+  ],
+  "values": {
+    "scope_name": "Concrete",
+    "effective_date": "2026-07-06",
+    "selling_company_name": "Bayside Concrete Co.",
+    "selling_company_issuing_office_address": "5100 Gandy Blvd, Tampa, FL 33611",
+    "project_name": "Lakewood Elementary School Addition",
+    "project_number": "NB-2026-047",
+    "project_location_address": "8800 Lakewood Ranch Road, Sarasota, FL 34240",
+    "project_owner_name": "Coastal County School Board",
+    "scope_contract_number": "NB-2026-047-SC-006",
+    "selling_company_license_number": "CGC1533310",
+    "scope_description": "Concrete foundations and slab on grade",
+    "scope_amount": 638000,
+    "project_estimated_start_date": "2026-07-13",
+    "project_estimated_end_date": "2026-11-20",
+    "retainage_percent": 5,
+    "selling_company_default_signer_name": "Luis Ferreira",
+    "selling_company_default_signer_title": "Owner"
+  }
+}
