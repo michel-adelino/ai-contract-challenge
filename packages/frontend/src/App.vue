@@ -900,8 +900,13 @@ async function handleGenerate() {
           Matches your last contract on this project
         </div>
         <div v-else>
-          <div v-for="d in generated.deviations" :key="d.code" class="banner warn">
-            {{ d.message }}
+          <div
+            v-for="d in generated.deviations"
+            :key="d.code"
+            class="banner"
+            :class="d.highlighted ? 'danger' : 'warn'"
+          >
+            <strong v-if="d.highlighted">Retainage change: </strong>{{ d.message }}
           </div>
         </div>
 
