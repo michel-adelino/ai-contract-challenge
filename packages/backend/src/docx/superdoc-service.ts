@@ -97,8 +97,77 @@ export interface TextEdit {
   refId?: string;
   find: string;
   replace: string;
-  /** Exact prefix context to disambiguate if `find` appears twice in the same block */
+  /** Exact prefix context to locate the slot unambiguously */
   prefixContext?: string;
+  /** Exact suffix context to locate the slot unambiguously */
+  suffixContext?: string;
+}
+
+export interface ResolvedBlockEdit {
+  edit: TextEdit;
+  start: number;
+  end: number;
+}
+
+export function resolveBlockEdits(
+  currentText: string,
+  blockEdits: TextEdit[],
+): ResolvedBlockEdit[] {
+  const resolved: ResolvedBlockEdit[] = [];
+
+  for (const edit of blockEdits) {
+    const prefixAnchor = (edit.prefixContext ?? '').slice(-48);
+    const suffixAnchor = (edit.suffixContext ?? '').slice(0, 48);
+
+    if (prefixAnchor.length === 0 && suffixAnchor.length === 0) {
+      if (currentText !== edit.find) {
+        throw new Error(
+          `Could not locate exact slot "${edit.find}" in block ${edit.nodeId} (${edit.region}).`,
+        );
+      }
+      resolved.push({ edit, start: 0, end: edit.find.length });
+      continue;
+    }
+
+    const needle = `${prefixAnchor}${edit.find}${suffixAnchor}`;
+    const matchPositions: number[] = [];
+    let searchFrom = 0;
+    while (searchFrom <= currentText.length - needle.length) {
+      const found = currentText.indexOf(needle, searchFrom);
+      if (found === -1) break;
+      matchPositions.push(found);
+      searchFrom = found + 1;
+    }
+
+    if (matchPositions.length === 0) {
+      throw new Error(
+        `Could not locate exact slot "${edit.find}" in block ${edit.nodeId} (${edit.region}).`,
+      );
+    }
+    if (matchPositions.length > 1) {
+      throw new Error(
+        `Ambiguous slot match (${matchPositions.length} occurrences) for "${edit.find}" in block ${edit.nodeId} (${edit.region}).`,
+      );
+    }
+
+    const start = matchPositions[0] + prefixAnchor.length;
+    resolved.push({ edit, start, end: start + edit.find.length });
+  }
+
+  // Check for overlapping edit intervals before mutating the document
+  const ascending = [...resolved].sort((a, b) => a.start - b.start || a.end - b.end);
+  for (let i = 1; i < ascending.length; i++) {
+    const prev = ascending[i - 1];
+    const curr = ascending[i];
+    if (prev.end > curr.start) {
+      throw new Error(
+        `Overlapping edits detected in block ${curr.edit.nodeId} (${curr.edit.region}): "${prev.edit.find}" [${prev.start},${prev.end}) overlaps "${curr.edit.find}" [${curr.start},${curr.end}).`,
+      );
+    }
+  }
+
+  // Return right-to-left order so earlier offsets stay valid during replacement
+  return ascending.sort((a, b) => b.start - a.start);
 }
 
 let sharedClient: SuperDocClient | null = null;
@@ -353,30 +422,8 @@ export async function applyEditsWithSuperDoc(
         currentText = found?.textPreview ?? '';
       }
 
-      // Compute exact offsets for each edit in this block
-      const resolved: Array<{ edit: TextEdit; start: number; end: number }> = [];
-      for (const edit of blockEdits) {
-        let idx = -1;
-        if (edit.prefixContext) {
-          const anchor = edit.prefixContext.slice(-24) + edit.find;
-          const anchorIdx = currentText.indexOf(anchor);
-          if (anchorIdx !== -1) {
-            idx = anchorIdx + edit.prefixContext.slice(-24).length;
-          }
-        }
-        if (idx === -1) {
-          idx = currentText.indexOf(edit.find);
-        }
-        if (idx === -1) {
-          throw new Error(
-            `Could not locate "${edit.find}" in block ${edit.nodeId} (${edit.region})`,
-          );
-        }
-        resolved.push({ edit, start: idx, end: idx + edit.find.length });
-      }
-
-      // Apply right-to-left so earlier offsets stay valid
-      resolved.sort((a, b) => b.start - a.start);
+      // Resolve exact offsets strictly (no indexOf fallback) and reject overlaps before mutating
+      const resolved = resolveBlockEdits(currentText, blockEdits);
 
       for (const { edit, start, end } of resolved) {
         await doc.replace({
@@ -391,8 +438,9 @@ export async function applyEditsWithSuperDoc(
       }
     }
 
+    await fs.rm(outFilePath, { force: true }).catch(() => {});
     await doc.save({ out: outFilePath } as any);
   } finally {
-    await doc.close();
+    await doc.close({ discard: true } as any).catch(() => {});
   }
 }

@@ -86,6 +86,18 @@ function formatFriendlyError(
     return "We couldn't open the Word files right now. Restart the app or check the setup guide, then try again.";
   }
 
+  if (lower.includes('integrity_check_failed') || lower.includes('locked legal')) {
+    return "We stopped creating this contract because locked legal wording didn't match your original files. No document was saved. Please review your entries and try again.";
+  }
+
+  if (
+    lower.includes('template_structure_mismatch') ||
+    lower.includes('does not match the structure') ||
+    lower.includes('different layout')
+  ) {
+    return "Those Word files don't share the same layout. Please upload 2 or more contracts created from the same template and try again.";
+  }
+
   switch (context) {
     case 'connect':
       return "Couldn't connect to the app server. Refresh the page in a moment or restart the app.";
@@ -138,6 +150,7 @@ let dragDepth = 0;
 const dealNotes = ref('');
 const dealValues = ref<Record<string, string>>({});
 const extractedQuotes = ref<Record<string, ExtractedValue>>({});
+const aiFilledCodes = ref<string[]>([]);
 const missingCodes = ref<string[]>([]);
 const projectSuggestion = ref<ProjectReuseSuggestion | null>(null);
 
@@ -356,20 +369,40 @@ async function handleExtractNotes() {
         "We couldn't read those notes automatically right now. You can still fill in the details below yourself.";
       return;
     }
-    const quoteMap: Record<string, ExtractedValue> = {};
+    const nextQuotes: Record<string, ExtractedValue> = { ...extractedQuotes.value };
+    const nextAiFilled = new Set(aiFilledCodes.value);
     for (const item of res.extracted) {
-      quoteMap[item.code] = item;
+      const existingVal = String(dealValues.value[item.code] ?? '').trim();
+      const userAlreadyTyped = existingVal.length > 0 && !nextAiFilled.has(item.code);
+      if (userAlreadyTyped) {
+        // Never overwrite fields the user has already typed in
+        continue;
+      }
+      nextQuotes[item.code] = item;
       if (item.quoteVerified) {
         dealValues.value[item.code] = item.value;
+        nextAiFilled.add(item.code);
       }
     }
-    extractedQuotes.value = quoteMap;
+    extractedQuotes.value = nextQuotes;
+    aiFilledCodes.value = Array.from(nextAiFilled);
     missingCodes.value = res.missingFieldCodes;
     projectSuggestion.value = res.projectSuggestion;
   } catch (err) {
     errorMsg.value = formatFriendlyError('extract', err);
   } finally {
     loadingAction.value = null;
+  }
+}
+
+function onDealFieldInput(code: string) {
+  if (extractedQuotes.value[code]) {
+    const next = { ...extractedQuotes.value };
+    delete next[code];
+    extractedQuotes.value = next;
+  }
+  if (aiFilledCodes.value.includes(code)) {
+    aiFilledCodes.value = aiFilledCodes.value.filter((c) => c !== code);
   }
 }
 
@@ -459,8 +492,16 @@ const derivedPreview = computed(() => {
   return items;
 });
 
+const missingRequiredFields = computed(() =>
+  confirmedFields.value.filter((f) => {
+    if (f.required === false) return false;
+    const val = dealValues.value[f.code];
+    return val === undefined || val === null || String(val).trim() === '';
+  }),
+);
+
 async function handleGenerate() {
-  if (!analysis.value) return;
+  if (!analysis.value || missingRequiredFields.value.length > 0) return;
   loadingAction.value = 'generating';
   errorMsg.value = null;
   try {
@@ -757,6 +798,7 @@ async function handleGenerate() {
             Paste Bayside Concrete brief
           </button>
           <button
+            data-testid="extract-notes-btn"
             class="btn"
             :disabled="loading || !dealNotes.trim()"
             @click="handleExtractNotes"
@@ -795,7 +837,10 @@ async function handleGenerate() {
               style="display: block; font-weight: 600; font-size: var(--text-sm); margin-bottom: 4px"
             >
               {{ f.label }}
-              <span v-if="missingCodes.includes(f.code)" class="pill warn" style="margin-left: 8px">
+              <span v-if="aiFilledCodes.includes(f.code)" class="pill ok" style="margin-left: 8px">
+                Check this
+              </span>
+              <span v-else-if="missingCodes.includes(f.code)" class="pill warn" style="margin-left: 8px">
                 Needs input
               </span>
             </label>
@@ -804,12 +849,14 @@ async function handleGenerate() {
               v-if="f.type === 'long_text'"
               :id="`field-${f.code}`"
               v-model="dealValues[f.code]"
+              @input="onDealFieldInput(f.code)"
             />
             <input
               v-else-if="f.type === 'date'"
               :id="`field-${f.code}`"
               v-model="dealValues[f.code]"
               type="date"
+              @input="onDealFieldInput(f.code)"
             />
             <input
               v-else-if="f.type === 'currency' || f.type === 'percent'"
@@ -817,8 +864,15 @@ async function handleGenerate() {
               v-model="dealValues[f.code]"
               type="number"
               :placeholder="f.type === 'percent' ? 'Enter % (e.g. 5 or 10)' : 'e.g. 638000'"
+              @input="onDealFieldInput(f.code)"
             />
-            <input v-else :id="`field-${f.code}`" v-model="dealValues[f.code]" type="text" />
+            <input
+              v-else
+              :id="`field-${f.code}`"
+              v-model="dealValues[f.code]"
+              type="text"
+              @input="onDealFieldInput(f.code)"
+            />
 
             <div v-if="extractedQuotes[f.code]" class="quote-chip">
               <span v-if="extractedQuotes[f.code].quoteVerified">
@@ -855,10 +909,19 @@ async function handleGenerate() {
 
         <div class="actions">
           <button class="btn" :disabled="loading" @click="step = 2">Back</button>
-          <button class="btn primary" :disabled="loading" @click="handleGenerate">
+          <button
+            data-testid="create-contract-btn"
+            class="btn primary"
+            :disabled="loading || missingRequiredFields.length > 0"
+            @click="handleGenerate"
+          >
             <span v-if="loadingAction === 'generating'" class="spinner" aria-hidden="true" />
             {{ loadingAction === 'generating' ? 'Creating & checking contract...' : 'Create & Check Contract' }}
           </button>
+          <span v-if="missingRequiredFields.length > 0" class="muted">
+            Fill in {{ missingRequiredFields.length }} remaining
+            {{ missingRequiredFields.length === 1 ? 'blank' : 'blanks' }} to create the contract.
+          </span>
         </div>
       </div>
     </section>
@@ -900,8 +963,13 @@ async function handleGenerate() {
           Matches your last contract on this project
         </div>
         <div v-else>
-          <div v-for="d in generated.deviations" :key="d.code" class="banner warn">
-            {{ d.message }}
+          <div
+            v-for="d in generated.deviations"
+            :key="d.code"
+            class="banner"
+            :class="d.highlighted ? 'danger' : 'warn'"
+          >
+            <strong v-if="d.highlighted">Retainage change: </strong>{{ d.message }}
           </div>
         </div>
 

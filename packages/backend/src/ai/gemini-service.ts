@@ -2,10 +2,15 @@ import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import {
   FieldLabelSuggestionSchema,
+  parseFlexibleDateToIso,
+  parsePercentNumber,
+  parseUsdNumber,
+  validateFieldValueFormat,
   type CatalogField,
   type ConfirmedField,
   type ExtractResponse,
   type FieldCandidate,
+  type FieldType,
   type LabelResponse,
   type ProjectPreset,
   type ProjectReuseSuggestion,
@@ -111,10 +116,29 @@ export async function labelFieldCandidates(params: {
   try {
     const raw = await caller({ model, prompt, responseJsonSchema });
     const parsed = LabelOutputSchema.parse(raw);
+
+    const validCandidateIds = new Set(params.candidates.map((c) => c.candidateId));
+    const catalogByCode = new Map(params.catalog.map((c) => [c.code, c]));
+    const seenCandidates = new Set<string>();
+    const seenCodes = new Set<string>();
+
+    const validatedSuggestions = parsed.suggestions.filter((s) => {
+      if (!validCandidateIds.has(s.candidateId)) return false;
+      if (seenCandidates.has(s.candidateId)) return false;
+      if (!s.isCustom) {
+        const cat = catalogByCode.get(s.code);
+        if (!cat || cat.type !== s.type) return false;
+      }
+      if (seenCodes.has(s.code)) return false;
+      seenCandidates.add(s.candidateId);
+      seenCodes.add(s.code);
+      return true;
+    });
+
     return {
       aiEnabled: true,
       model,
-      suggestions: parsed.suggestions,
+      suggestions: validatedSuggestions,
     };
   } catch (err) {
     console.error(`[ai] Gemini labelling failed (model=${model}):`, err);
@@ -137,6 +161,41 @@ const RawExtractItemSchema = z.object({
 const RawExtractOutputSchema = z.object({
   extracted: z.array(RawExtractItemSchema),
 });
+
+function doesValueMatchQuote(
+  fieldType: FieldType,
+  value: string,
+  quote: string,
+): boolean {
+  try {
+    if (fieldType === 'date') {
+      const valueIso = parseFlexibleDateToIso(value);
+      const dateMatch = quote.match(
+        /\b(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\/\d{1,2}\/\d{4}|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s*\d{4})\b/i,
+      );
+      if (!dateMatch) return false;
+      return parseFlexibleDateToIso(dateMatch[1]) === valueIso;
+    }
+    if (fieldType === 'currency') {
+      const valueNum = parseUsdNumber(value);
+      const numMatch = quote.match(/\$?\s*[\d,]+(?:\.\d{1,2})?/);
+      if (!numMatch) return false;
+      return parseUsdNumber(numMatch[0]) === valueNum;
+    }
+    if (fieldType === 'percent') {
+      const valueNum = parsePercentNumber(value);
+      const pctMatch = quote.match(/(\d+(?:\.\d+)?)\s*%?/);
+      if (!pctMatch) return false;
+      return parsePercentNumber(pctMatch[1]) === valueNum;
+    }
+    const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+    const nv = norm(value);
+    const nq = norm(quote);
+    return nv.length > 0 && (nq.includes(nv) || nv.includes(nq));
+  } catch {
+    return false;
+  }
+}
 
 export async function extractDealValues(params: {
   sourceText: string;
@@ -206,11 +265,22 @@ export async function extractDealValues(params: {
     const raw = await caller({ model, prompt, responseJsonSchema });
     const parsed = RawExtractOutputSchema.parse(raw);
 
-    const extracted = parsed.extracted.map((item) => ({
-      ...item,
-      quoteVerified:
-        item.quote.trim().length > 0 && params.sourceText.includes(item.quote),
-    }));
+    const fieldByCode = new Map(params.fields.map((f) => [f.code, f]));
+
+    const extracted = parsed.extracted
+      .filter((item) => fieldByCode.has(item.code))
+      .map((item) => {
+        const field = fieldByCode.get(item.code)!;
+        const quoteInSource =
+          item.quote.trim().length > 0 && params.sourceText.includes(item.quote);
+        const formatError = validateFieldValueFormat(field.type, item.value);
+        const matchesQuote =
+          formatError === null && doesValueMatchQuote(field.type, item.value, item.quote);
+        return {
+          ...item,
+          quoteVerified: quoteInSource && formatError === null && matchesQuote,
+        };
+      });
 
     const verifiedCodes = new Set(
       extracted.filter((e) => e.quoteVerified).map((e) => e.code),

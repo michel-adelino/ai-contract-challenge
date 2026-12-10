@@ -100,7 +100,7 @@ The backend loads `.env` via `dotenv/config` from `packages/backend/.env` when s
 | Variable         | Required | Default            | Purpose                                                                                                 |
 | ---------------- | -------- | ------------------ | ------------------------------------------------------------------------------------------------------- |
 | `GEMINI_API_KEY` | Optional | *(empty)*          | Enables optional AI field labelling and pasted-notes extraction. If unset, the app runs in Manual Mode. |
-| `GEMINI_MODEL`   | Optional | `gemini-3.8-flash` | Gemini model ID used by `@google/genai`. Must be a model currently available in the Gemini API.         |
+| `GEMINI_MODEL`   | Optional | `gemini-3.5-flash-lite` | Gemini model ID used by `@google/genai`. Must be a model currently available in the Gemini API.         |
 | `PORT`           | Optional | `3001`             | Port for the backend Express API.                                                                       |
 
 

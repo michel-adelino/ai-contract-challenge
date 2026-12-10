@@ -20,6 +20,32 @@ import {
   type ExtractedUnit,
 } from '../docx/superdoc-service.js';
 
+export class TemplateStructureMismatchError extends Error {
+  readonly code = 'TEMPLATE_STRUCTURE_MISMATCH';
+  constructor(message: string) {
+    super(message);
+    this.name = 'TemplateStructureMismatchError';
+  }
+}
+
+export function getUnitStructureKey(unit: {
+  region: string;
+  ordinal: number;
+  rowIndex?: number;
+  columnIndex?: number;
+  partPath?: string;
+  paragraphIndex?: number;
+}): string {
+  return [
+    unit.region,
+    unit.ordinal,
+    unit.rowIndex ?? '',
+    unit.columnIndex ?? '',
+    unit.partPath ?? '',
+    unit.paragraphIndex ?? '',
+  ].join('|');
+}
+
 export interface DiffSlot {
   values: string[];
   prefixContext: string;
@@ -334,9 +360,18 @@ export function diffStrings(strings: string[]): StringDiffResult {
     }
   }
 
-  // Extract staticSegments and slots with prefix/suffix context
+  // Extract alternating staticSegments and slots so staticSegments.length === slots.length + 1
   const staticSegments: string[] = [];
   const slots: DiffSlot[] = [];
+
+  if (merged.length === 0) {
+    return { staticSegments: [''], slots: [] };
+  }
+
+  // Ensure we always start with a static segment (possibly empty string)
+  if (!merged[0].isStatic) {
+    staticSegments.push('');
+  }
 
   for (let i = 0; i < merged.length; i++) {
     const seg = merged[i];
@@ -351,6 +386,10 @@ export function diffStrings(strings: string[]): StringDiffResult {
         prefixContext,
         suffixContext,
       });
+      // If two slots were somehow adjacent or this is the final segment, pad empty static segment
+      if (i === merged.length - 1 || !merged[i + 1].isStatic) {
+        staticSegments.push('');
+      }
     }
   }
 
@@ -463,8 +502,27 @@ export async function analyzeDocuments(
   const baseDoc = docs[0];
   const docNames = docs.map((d) => d.fileName);
 
-  // Align units across docs by index (same structural template)
-  const unitCount = Math.min(...docs.map((d) => d.units.length));
+  // Enforce exact structural alignment across all uploaded documents (never truncate with Math.min)
+  const expectedCount = baseDoc.units.length;
+  for (let d = 1; d < docs.length; d++) {
+    const doc = docs[d];
+    if (doc.units.length !== expectedCount) {
+      throw new TemplateStructureMismatchError(
+        `"${doc.fileName}" does not match the structure of "${baseDoc.fileName}" (${doc.units.length} blocks vs ${expectedCount}). Please upload contracts created from the same Word template.`,
+      );
+    }
+    for (let u = 0; u < expectedCount; u++) {
+      const baseKey = getUnitStructureKey(baseDoc.units[u]);
+      const docKey = getUnitStructureKey(doc.units[u]);
+      if (baseKey !== docKey) {
+        throw new TemplateStructureMismatchError(
+          `"${doc.fileName}" has a different layout than "${baseDoc.fileName}" at block ${u + 1} (${doc.units[u].region} vs ${baseDoc.units[u].region}). Please upload contracts created from the same Word template.`,
+        );
+      }
+    }
+  }
+
+  const unitCount = expectedCount;
   const lockedBlocks: LockedBlock[] = [];
   const rawOccurrences: Array<{
     occurrence: SlotOccurrence;
@@ -487,6 +545,7 @@ export async function analyzeDocuments(
       rowIndex: baseUnit.rowIndex,
       columnIndex: baseUnit.columnIndex,
       partPath: baseUnit.partPath,
+      paragraphIndex: baseUnit.paragraphIndex,
       staticSegments: diff.staticSegments,
       fullyLocked: diff.slots.length === 0,
       displayText: baseUnit.text,
