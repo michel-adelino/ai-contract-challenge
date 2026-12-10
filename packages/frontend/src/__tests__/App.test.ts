@@ -428,4 +428,198 @@ describe('Milestone 4: Vue 3 4-step workflow', () => {
     expect(banner.exists()).toBe(true);
     expect(banner.text()).toContain('AI suggestions are unavailable right now. You can name the blanks yourself.');
   });
+
+  it('disables Create & Check Contract on Step 3 until all required fields (including retainage) are filled', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.includes('/api/health')) {
+        return {
+          ok: true,
+          json: async () => ({ status: 'ok', aiEnabled: false, aiModel: null, superdocReady: true }),
+        };
+      }
+      if (url.includes('/api/catalog')) {
+        return { ok: true, json: async () => ({ merge_fields: [] }) };
+      }
+      if (url.includes('/api/templates/analyze')) {
+        return {
+          ok: true,
+          json: async () => ({
+            templateId: 'tpl_req',
+            baseDocName: 'a.docx',
+            documents: ['a.docx', 'b.docx'],
+            lockedBlocks: [],
+            fieldCandidates: [
+              {
+                candidateId: 'field_1',
+                observedByDoc: { 'a.docx': 'Gulfstream', 'b.docx': 'Palmetto' },
+                contextSnippets: [],
+                inferredType: 'text',
+                occurrences: [],
+                totalDocs: 2,
+              },
+              {
+                candidateId: 'field_2',
+                observedByDoc: { 'a.docx': '10', 'b.docx': '5' },
+                contextSnippets: [],
+                inferredType: 'percent',
+                occurrences: [],
+                totalDocs: 2,
+              },
+            ],
+            projectPresets: [],
+            summary: {
+              totalBlocks: 2,
+              fullyLockedBlocks: 0,
+              variableCandidates: 2,
+              totalOccurrences: 2,
+              includesHeadersAndFooters: true,
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/templates/tpl_req/confirm')) {
+        return {
+          ok: true,
+          json: async () => ({
+            templateId: 'tpl_req',
+            confirmed: true,
+            fields: [
+              {
+                candidateId: 'field_1',
+                code: 'selling_company_name',
+                label: 'Subcontractor Name',
+                type: 'text',
+                isCustom: false,
+                required: true,
+                standardDefault: null,
+              },
+              {
+                candidateId: 'field_2',
+                code: 'retainage_percent',
+                label: 'Retainage (%)',
+                type: 'percent',
+                isCustom: true,
+                required: true,
+                standardDefault: null,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    // Step 1 -> Step 2 -> Step 3
+    await wrapper.find('[data-testid="load-samples-btn"]').trigger('click');
+    await flushPromises();
+    await wrapper.find('.btn.primary').trigger('click');
+    await flushPromises();
+
+    const createBtn = wrapper.find('[data-testid="create-contract-btn"]');
+    expect(createBtn.exists()).toBe(true);
+    expect((createBtn.element as HTMLButtonElement).disabled).toBe(true);
+
+    // Fill subcontractor name only — retainage still blank -> button must remain disabled
+    await wrapper.find('#field-selling_company_name').setValue('Bayside Concrete Co.');
+    expect((createBtn.element as HTMLButtonElement).disabled).toBe(true);
+
+    // Fill retainage -> all required fields filled -> button enabled
+    await wrapper.find('#field-retainage_percent').setValue('5');
+    expect((createBtn.element as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('shows a plain-language message and blocks download when /generate returns 422 INTEGRITY_CHECK_FAILED', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.includes('/api/health')) {
+        return {
+          ok: true,
+          json: async () => ({ status: 'ok', aiEnabled: false, aiModel: null, superdocReady: true }),
+        };
+      }
+      if (url.includes('/api/catalog')) {
+        return { ok: true, json: async () => ({ merge_fields: [] }) };
+      }
+      if (url.includes('/api/templates/analyze')) {
+        return {
+          ok: true,
+          json: async () => ({
+            templateId: 'tpl_422',
+            baseDocName: 'a.docx',
+            documents: ['a.docx', 'b.docx'],
+            lockedBlocks: [],
+            fieldCandidates: [
+              {
+                candidateId: 'field_1',
+                observedByDoc: { 'a.docx': 'A', 'b.docx': 'B' },
+                contextSnippets: [],
+                inferredType: 'text',
+                occurrences: [],
+                totalDocs: 2,
+              },
+            ],
+            projectPresets: [],
+            summary: {
+              totalBlocks: 1,
+              fullyLockedBlocks: 0,
+              variableCandidates: 1,
+              totalOccurrences: 1,
+              includesHeadersAndFooters: true,
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/templates/tpl_422/confirm')) {
+        return {
+          ok: true,
+          json: async () => ({
+            templateId: 'tpl_422',
+            confirmed: true,
+            fields: [
+              {
+                candidateId: 'field_1',
+                code: 'selling_company_name',
+                label: 'Subcontractor Name',
+                type: 'text',
+                isCustom: false,
+                required: true,
+                standardDefault: null,
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes('/api/templates/tpl_422/generate')) {
+        return {
+          ok: false,
+          status: 422,
+          statusText: 'Unprocessable Entity',
+          json: async () => ({
+            error: 'INTEGRITY_CHECK_FAILED',
+            message: 'Locked legal text did not match the template.',
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    await wrapper.find('[data-testid="load-samples-btn"]').trigger('click');
+    await flushPromises();
+    await wrapper.find('.btn.primary').trigger('click');
+    await flushPromises();
+    await wrapper.find('#field-selling_company_name').setValue('Bayside Concrete Co.');
+    await wrapper.find('[data-testid="create-contract-btn"]').trigger('click');
+    await flushPromises();
+
+    const banner = wrapper.find('.banner.danger');
+    expect(banner.exists()).toBe(true);
+    expect(banner.text()).toContain('locked legal wording');
+    expect(banner.text()).not.toContain('INTEGRITY_CHECK_FAILED');
+    expect(wrapper.find('a[download]').exists()).toBe(false);
+  });
 });
