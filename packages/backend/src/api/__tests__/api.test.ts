@@ -1,4 +1,6 @@
 import { describe, it, expect, afterAll } from 'vitest';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import request from 'supertest';
 import { createApp } from '../../app.js';
 import {
@@ -200,36 +202,38 @@ describe('Milestone 3: Gemini adapters & REST API', () => {
       expect(label.status).toBe(200);
       expect(label.body.aiEnabled).toBe(false);
 
-      // 3. Confirm fields (using heuristic mapping from backend helper for test speed)
-      const confirm = await request(app)
+      // 3. Reject legacy useSuggestedDefaults shortcut — explicit fields are required
+      const rejectedConfirm = await request(app)
         .put(`/api/templates/${templateId}/confirm`)
         .send({ useSuggestedDefaults: true });
+      expect(rejectedConfirm.status).toBe(400);
+
+      // 3b. Confirm explicit fields from committed docs/bayside-template-mapping.json
+      const mappingPath = path.resolve(
+        import.meta.dirname,
+        '../../../../../docs/bayside-template-mapping.json',
+      );
+      const mapping = JSON.parse(await fs.readFile(mappingPath, 'utf8'));
+      const confirm = await request(app)
+        .put(`/api/templates/${templateId}/confirm`)
+        .send({ fields: mapping.fields });
       expect(confirm.status).toBe(200);
       expect(confirm.body.confirmed).toBe(true);
 
-      // 4. Generate Bayside Concrete contract
+      // 4a. Blank retainage must be rejected with HTTP 400
+      const blankRetainageGen = await request(app)
+        .post(`/api/templates/${templateId}/generate`)
+        .send({
+          values: { ...mapping.values, retainage_percent: '' },
+          acknowledgedDeviations: [],
+        });
+      expect(blankRetainageGen.status).toBe(400);
+
+      // 4b. Generate Bayside Concrete contract with all required fields
       const gen = await request(app)
         .post(`/api/templates/${templateId}/generate`)
         .send({
-          values: {
-            scope_name: 'Concrete',
-            effective_date: '2026-07-06',
-            selling_company_name: 'Bayside Concrete Co.',
-            selling_company_issuing_office_address: '5100 Gandy Blvd, Tampa, FL 33611',
-            project_name: 'Lakewood Elementary School Addition',
-            project_number: 'NB-2026-047',
-            project_location_address: '8800 Lakewood Ranch Road, Sarasota, FL 34240',
-            project_owner_name: 'Coastal County School Board',
-            scope_contract_number: 'NB-2026-047-SC-006',
-            selling_company_license_number: 'CGC1533310',
-            scope_description: 'Concrete foundations and slab on grade',
-            scope_amount: 638000,
-            project_estimated_start_date: '2026-07-13',
-            project_estimated_end_date: '2026-11-20',
-            retainage_percent: 5,
-            selling_company_default_signer_name: 'Luis Ferreira',
-            selling_company_default_signer_title: 'Owner',
-          },
+          values: mapping.values,
           acknowledgedDeviations: [],
         });
 
@@ -244,6 +248,67 @@ describe('Milestone 3: Gemini adapters & REST API', () => {
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       );
       expect(Number(dl.headers['content-length'])).toBeGreaterThan(10000);
+    });
+
+    it('blocks contract delivery with HTTP 422, no artifact, and no downloadUrl when integrity check fails', async () => {
+      const failingApp = createApp({
+        apiKey: '',
+        generateContractFn: async (params) => ({
+          outPath: params.outPath,
+          integrityCheck: {
+            passed: false,
+            checkedBlocks: 27,
+            mismatches: [
+              {
+                region: 'body',
+                ordinal: 5,
+                expected: '8.1 Governed by Florida law.',
+                actual: '8.1 Altered wording.',
+              },
+            ],
+          },
+          comparedAgainstDoc: null,
+          deviations: [],
+          retainageReferences: [],
+          validationWarnings: [],
+          updatedLocations: [],
+          preview: { headers: [], body: [], footers: [] },
+        }),
+      });
+
+      const analyze = await request(failingApp)
+        .post('/api/templates/analyze')
+        .send({ useSampleDocs: true });
+      const templateId = analyze.body.templateId as string;
+
+      const fields = analyze.body.fieldCandidates.map((c: any, idx: number) => ({
+        candidateId: c.candidateId,
+        code: `field_${idx + 1}`,
+        label: `Field ${idx + 1}`,
+        type: c.inferredType,
+        isCustom: true,
+        required: true,
+        standardDefault: null,
+      }));
+      const confirm = await request(failingApp)
+        .put(`/api/templates/${templateId}/confirm`)
+        .send({ fields });
+      expect(confirm.status).toBe(200);
+
+      const values: Record<string, string> = {};
+      for (const f of fields) {
+        values[f.code] = 'Test Value';
+      }
+
+      const gen = await request(failingApp)
+        .post(`/api/templates/${templateId}/generate`)
+        .send({ values, acknowledgedDeviations: [] });
+
+      expect(gen.status).toBe(422);
+      expect(gen.body.error).toBe('INTEGRITY_CHECK_FAILED');
+      expect(gen.body.downloadUrl).toBeUndefined();
+      expect(gen.body.contractId).toBeUndefined();
+      expect(gen.body.integrityCheck.passed).toBe(false);
     });
   });
 });
