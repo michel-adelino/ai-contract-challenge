@@ -73,6 +73,7 @@ export const LockedBlockSchema = z.object({
   rowIndex: z.number().int().nonnegative().optional(),
   columnIndex: z.number().int().nonnegative().optional(),
   partPath: z.string().optional(),
+  paragraphIndex: z.number().int().nonnegative().optional(),
   /** Static text fragments (with variable slots removed/masked) that MUST stay identical */
   staticSegments: z.array(z.string()),
   /** True if the entire paragraph/cell has zero variable slots */
@@ -251,11 +252,26 @@ export const UpdatedLocationSchema = z.object({
 });
 export type UpdatedLocation = z.infer<typeof UpdatedLocationSchema>;
 
+export const NonEmptyFieldValueSchema = z.union([
+  z.string().trim().min(1, 'Value is required'),
+  z.number().finite(),
+]);
+
 export const GenerateContractRequestSchema = z.object({
-  values: z.record(z.string(), z.union([z.string(), z.number()])),
+  values: z.record(z.string(), NonEmptyFieldValueSchema),
   acknowledgedDeviations: z.array(z.string()).default([]),
 });
 export type GenerateContractRequest = z.infer<typeof GenerateContractRequestSchema>;
+
+export function buildRequiredValuesSchema(confirmedFields: ConfirmedField[]) {
+  const shape: Record<string, z.ZodTypeAny> = {};
+  for (const field of confirmedFields) {
+    if (field.required !== false) {
+      shape[field.code] = NonEmptyFieldValueSchema;
+    }
+  }
+  return z.object(shape).passthrough();
+}
 
 export const PreviewBlockSchema = z.object({
   region: SlotRegionSchema,
