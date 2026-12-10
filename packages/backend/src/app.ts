@@ -7,6 +7,7 @@ import cors from 'cors';
 import multer from 'multer';
 import swaggerUi from 'swagger-ui-express';
 import {
+  buildRequiredValuesSchema,
   CatalogResponseSchema,
   ConfirmTemplateRequestSchema,
   ExtractRequestSchema,
@@ -15,10 +16,13 @@ import {
   type ConfirmedField,
   type TemplateAnalysis,
 } from '@contract/shared';
-import { analyzeDocuments } from './diff/diff-engine.js';
 import {
-  autoMapSampleConfirmedFields,
+  analyzeDocuments,
+  TemplateStructureMismatchError,
+} from './diff/diff-engine.js';
+import {
   generateContract,
+  MissingRequiredFieldsError,
 } from './docx/contract-generator.js';
 import { checkSuperDocBinary } from './docx/superdoc-service.js';
 import {
@@ -46,9 +50,11 @@ interface GeneratedArtifact {
 export interface CreateAppOptions {
   apiKey?: string;
   model?: string;
+  generateContractFn?: typeof generateContract;
 }
 
 export function createApp(options: CreateAppOptions = {}) {
+  const runGenerateContract = options.generateContractFn ?? generateContract;
   const app = express();
   app.use(cors());
   app.use(express.json({ limit: '5mb' }));
@@ -137,6 +143,10 @@ export function createApp(options: CreateAppOptions = {}) {
 
       res.json(analysis);
     } catch (err) {
+      if (err instanceof TemplateStructureMismatchError) {
+        res.status(400).json({ error: err.code, message: err.message });
+        return;
+      }
       next(err);
     }
   });
@@ -171,17 +181,12 @@ export function createApp(options: CreateAppOptions = {}) {
         return;
       }
 
-      let fields: ConfirmedField[];
-      if (req.body?.useSuggestedDefaults) {
-        fields = autoMapSampleConfirmedFields(session.analysis);
-      } else {
-        const parsed = ConfirmTemplateRequestSchema.safeParse(req.body);
-        if (!parsed.success) {
-          res.status(400).json({ error: 'Invalid fields', details: parsed.error.flatten() });
-          return;
-        }
-        fields = parsed.data.fields;
+      const parsed = ConfirmTemplateRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid fields', details: parsed.error.flatten() });
+        return;
       }
+      const fields = parsed.data.fields;
 
       session.confirmedFields = fields;
       res.json({
@@ -235,6 +240,18 @@ export function createApp(options: CreateAppOptions = {}) {
         return;
       }
 
+      const requiredCheck = buildRequiredValuesSchema(session.confirmedFields).safeParse(
+        parsed.data.values,
+      );
+      if (!requiredCheck.success) {
+        res.status(400).json({
+          error: 'MISSING_REQUIRED_FIELDS',
+          message: 'Please fill in all required contract fields before generating.',
+          details: requiredCheck.error.flatten(),
+        });
+        return;
+      }
+
       const contractId = `ctr_${crypto.randomBytes(6).toString('hex')}`;
       const subName = String(parsed.data.values['selling_company_name'] ?? 'subcontract')
         .toLowerCase()
@@ -244,7 +261,7 @@ export function createApp(options: CreateAppOptions = {}) {
       const outDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-out-'));
       const outPath = path.join(outDir, fileName);
 
-      const gen = await generateContract({
+      const gen = await runGenerateContract({
         analysis: session.analysis,
         baseDocPath: session.baseDocPath,
         confirmedFields: session.confirmedFields,
@@ -252,6 +269,17 @@ export function createApp(options: CreateAppOptions = {}) {
         acknowledgedDeviations: parsed.data.acknowledgedDeviations,
         outPath,
       });
+
+      if (!gen.integrityCheck.passed) {
+        await fs.rm(outDir, { recursive: true, force: true }).catch(() => {});
+        res.status(422).json({
+          error: 'INTEGRITY_CHECK_FAILED',
+          message:
+            'Locked legal text did not match the original template. No contract was saved.',
+          integrityCheck: gen.integrityCheck,
+        });
+        return;
+      }
 
       contracts.set(contractId, { filePath: outPath, fileName });
 
@@ -268,6 +296,15 @@ export function createApp(options: CreateAppOptions = {}) {
         downloadUrl: `/api/contracts/${contractId}/download`,
       });
     } catch (err) {
+      if (err instanceof MissingRequiredFieldsError) {
+        res.status(400).json({
+          error: err.code,
+          message: err.message,
+          missingCodes: err.missingCodes,
+          missingLabels: err.missingLabels,
+        });
+        return;
+      }
       next(err);
     }
   });
