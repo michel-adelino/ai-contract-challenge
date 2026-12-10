@@ -19,8 +19,24 @@ import {
 import {
   applyEditsWithSuperDoc,
   extractDocumentWithSuperDoc,
+  type ExtractedUnit,
   type TextEdit,
 } from './superdoc-service.js';
+import { getUnitStructureKey } from '../diff/diff-engine.js';
+
+export class MissingRequiredFieldsError extends Error {
+  readonly code = 'MISSING_REQUIRED_FIELDS';
+  readonly missingCodes: string[];
+  readonly missingLabels: string[];
+
+  constructor(missing: Array<{ code: string; label: string }>) {
+    const labels = missing.map((m) => m.label);
+    super(`Missing required contract values: ${labels.join(', ')}.`);
+    this.name = 'MissingRequiredFieldsError';
+    this.missingCodes = missing.map((m) => m.code);
+    this.missingLabels = labels;
+  }
+}
 
 export interface GenerateContractParams {
   analysis: TemplateAnalysis;
@@ -155,52 +171,152 @@ export function autoMapSampleConfirmedFields(
   });
 }
 
-export async function verifyLockedTextIntegrity(
+function occurrenceSortOrder(occurrenceId: string): number {
+  const match = occurrenceId.match(/(\d+)$/);
+  return match ? Number(match[1]) : 0;
+}
+
+export function verifyExtractedDocumentIntegrity(
   analysis: TemplateAnalysis,
-  generatedDocPath: string,
-): Promise<IntegrityCheck> {
-  const generated = await extractDocumentWithSuperDoc(generatedDocPath);
+  generatedUnits: ExtractedUnit[],
+  confirmedFields: ConfirmedField[],
+  values: Record<string, string | number>,
+): IntegrityCheck {
   const mismatches: IntegrityMismatch[] = [];
-  const count = Math.min(analysis.lockedBlocks.length, generated.units.length);
+  const fieldByCandidateId = new Map(
+    confirmedFields.map((f) => [f.candidateId, f]),
+  );
 
-  for (let i = 0; i < count; i++) {
-    const locked = analysis.lockedBlocks[i];
-    const actualText = generated.units[i].text;
+  // Build ordered list of formatted slot values per structural block key
+  const slotsByBlockKey = new Map<string, Array<{ order: number; formatted: string }>>();
+  for (const cand of analysis.fieldCandidates) {
+    const field = fieldByCandidateId.get(cand.candidateId);
+    if (!field) continue;
+    const rawVal = values[field.code];
+    if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') {
+      continue;
+    }
+    for (const occ of cand.occurrences) {
+      const key = getUnitStructureKey(occ.location);
+      const arr = slotsByBlockKey.get(key) ?? [];
+      arr.push({
+        order: occurrenceSortOrder(occ.occurrenceId),
+        formatted: applyTransform(rawVal, occ.transform),
+      });
+      slotsByBlockKey.set(key, arr);
+    }
+  }
+  for (const arr of slotsByBlockKey.values()) {
+    arr.sort((a, b) => a.order - b.order);
+  }
 
+  // Exact block count check
+  if (generatedUnits.length !== analysis.lockedBlocks.length) {
+    mismatches.push({
+      region: 'body',
+      ordinal: 1,
+      expected: `${analysis.lockedBlocks.length} document blocks`,
+      actual: `${generatedUnits.length} document blocks`,
+    });
+  }
+
+  // Pair blocks strictly by structural key (region, ordinal, rowIndex, columnIndex, partPath, paragraphIndex)
+  const generatedByKey = new Map<string, ExtractedUnit>();
+  for (const unit of generatedUnits) {
+    const key = getUnitStructureKey(unit);
+    if (generatedByKey.has(key)) {
+      mismatches.push({
+        region: unit.region,
+        ordinal: unit.ordinal,
+        expected: `Unique block key ${key}`,
+        actual: `Duplicate block key ${key}`,
+      });
+    } else {
+      generatedByKey.set(key, unit);
+    }
+  }
+
+  const expectedKeys = new Set<string>();
+  for (const locked of analysis.lockedBlocks) {
+    const key = getUnitStructureKey(locked);
+    expectedKeys.add(key);
+
+    let expectedText: string;
     if (locked.fullyLocked) {
-      if (actualText !== locked.displayText) {
+      expectedText = locked.displayText;
+    } else {
+      const blockSlots = slotsByBlockKey.get(key) ?? [];
+      if (locked.staticSegments.length !== blockSlots.length + 1) {
         mismatches.push({
           region: locked.region,
           ordinal: locked.ordinal,
-          expected: locked.displayText,
-          actual: actualText,
+          expected: `${locked.staticSegments.length - 1} slot value(s) for block ${key}`,
+          actual: `${blockSlots.length} slot value(s) found`,
         });
+        continue;
       }
-    } else {
-      // Every static segment must appear in order, verbatim
-      let cursor = 0;
-      for (const seg of locked.staticSegments) {
-        if (!seg) continue;
-        const idx = actualText.indexOf(seg, cursor);
-        if (idx === -1) {
-          mismatches.push({
-            region: locked.region,
-            ordinal: locked.ordinal,
-            expected: seg,
-            actual: actualText,
-          });
-          break;
+      expectedText = '';
+      for (let i = 0; i < locked.staticSegments.length; i++) {
+        expectedText += locked.staticSegments[i];
+        if (i < blockSlots.length) {
+          expectedText += blockSlots[i].formatted;
         }
-        cursor = idx + seg.length;
       }
+    }
+
+    const actualUnit = generatedByKey.get(key);
+    if (!actualUnit) {
+      mismatches.push({
+        region: locked.region,
+        ordinal: locked.ordinal,
+        expected: expectedText,
+        actual: `<missing block ${key}>`,
+      });
+      continue;
+    }
+
+    if (actualUnit.text !== expectedText) {
+      mismatches.push({
+        region: locked.region,
+        ordinal: locked.ordinal,
+        expected: expectedText,
+        actual: actualUnit.text,
+      });
+    }
+  }
+
+  // Flag any unexpected extra blocks present in generated document
+  for (const [key, unit] of generatedByKey) {
+    if (!expectedKeys.has(key)) {
+      mismatches.push({
+        region: unit.region,
+        ordinal: unit.ordinal,
+        expected: '<no block>',
+        actual: unit.text,
+      });
     }
   }
 
   return {
     passed: mismatches.length === 0,
-    checkedBlocks: count,
+    checkedBlocks: analysis.lockedBlocks.length,
     mismatches,
   };
+}
+
+export async function verifyLockedTextIntegrity(
+  analysis: TemplateAnalysis,
+  generatedDocPath: string,
+  confirmedFields: ConfirmedField[],
+  values: Record<string, string | number>,
+): Promise<IntegrityCheck> {
+  const generated = await extractDocumentWithSuperDoc(generatedDocPath);
+  return verifyExtractedDocumentIntegrity(
+    analysis,
+    generated.units,
+    confirmedFields,
+    values,
+  );
 }
 
 export async function generateContract(
@@ -227,15 +343,32 @@ export async function generateContract(
     confirmedFields.map((f) => [f.candidateId, f]),
   );
 
+  // Enforce all required fields up front — never silently skip and leave stale base-doc values
+  const missingFields: Array<{ code: string; label: string }> = [];
+  for (const field of confirmedFields) {
+    if (field.required === false) continue;
+    const rawVal = values[field.code];
+    if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') {
+      missingFields.push({ code: field.code, label: field.label });
+    }
+  }
+  if (missingFields.length > 0) {
+    throw new MissingRequiredFieldsError(missingFields);
+  }
+
   const edits: TextEdit[] = [];
   const updatedLocations: UpdatedLocation[] = [];
 
   for (const cand of analysis.fieldCandidates) {
     const field = fieldByCandidateId.get(cand.candidateId);
-    if (!field) continue;
+    if (!field) {
+      throw new MissingRequiredFieldsError([
+        { code: cand.candidateId, label: cand.candidateId },
+      ]);
+    }
     const rawVal = values[field.code];
     if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') {
-      continue;
+      throw new MissingRequiredFieldsError([{ code: field.code, label: field.label }]);
     }
 
     for (const occ of cand.occurrences) {
@@ -254,6 +387,7 @@ export async function generateContract(
         find: occ.baseValue,
         replace: formatted,
         prefixContext: occ.location.prefixContext,
+        suffixContext: occ.location.suffixContext,
       });
 
       updatedLocations.push({
@@ -270,7 +404,12 @@ export async function generateContract(
 
   await applyEditsWithSuperDoc(baseDocPath, outPath, edits);
 
-  const integrityCheck = await verifyLockedTextIntegrity(analysis, outPath);
+  const integrityCheck = await verifyLockedTextIntegrity(
+    analysis,
+    outPath,
+    confirmedFields,
+    values,
+  );
 
   // Compare against the LAST contract on the same project (no majority baseline!)
   const projectNameVal = String(values['project_name'] ?? '').trim();
