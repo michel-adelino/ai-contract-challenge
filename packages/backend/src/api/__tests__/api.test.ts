@@ -169,6 +169,171 @@ describe('Milestone 3: Gemini adapters & REST API', () => {
       expect(amt?.quoteVerified).toBe(false);
       expect(res.missingFieldCodes).toContain('retainage_percent');
     });
+
+    it('rejects invalid AI label suggestions (unknown candidateId, invalid catalog code/type, duplicate codes)', async () => {
+      const mockCaller: GeminiJsonCaller = async () => ({
+        suggestions: [
+          // Valid catalog match
+          {
+            candidateId: 'field_1',
+            code: 'selling_company_name',
+            label: 'Subcontractor Name',
+            type: 'text',
+            isCustom: false,
+            confidence: 0.99,
+            reason: 'Valid match',
+          },
+          // Unknown candidateId -> must be rejected
+          {
+            candidateId: 'field_999',
+            code: 'other_field',
+            label: 'Other',
+            type: 'text',
+            isCustom: true,
+            confidence: 0.9,
+            reason: 'Hallucinated candidateId',
+          },
+          // isCustom=false with non-existent catalog code -> must be rejected
+          {
+            candidateId: 'field_2',
+            code: 'nonexistent_catalog_code',
+            label: 'Fake Catalog',
+            type: 'percent',
+            isCustom: false,
+            confidence: 0.9,
+            reason: 'Not in catalog',
+          },
+        ],
+      });
+
+      const res = await labelFieldCandidates({
+        candidates: sampleCandidates,
+        catalog: sampleCatalog,
+        apiKey: 'test-key',
+        caller: mockCaller,
+      });
+
+      expect(res.suggestions).toHaveLength(1);
+      expect(res.suggestions[0].candidateId).toBe('field_1');
+
+      // Duplicate code across two candidates -> second must be rejected
+      const dupCaller: GeminiJsonCaller = async () => ({
+        suggestions: [
+          {
+            candidateId: 'field_1',
+            code: 'selling_company_name',
+            label: 'Subcontractor Name',
+            type: 'text',
+            isCustom: false,
+            confidence: 0.99,
+            reason: 'First',
+          },
+          {
+            candidateId: 'field_2',
+            code: 'selling_company_name',
+            label: 'Duplicate',
+            type: 'text',
+            isCustom: false,
+            confidence: 0.8,
+            reason: 'Duplicate code',
+          },
+        ],
+      });
+
+      const dupRes = await labelFieldCandidates({
+        candidates: sampleCandidates,
+        catalog: sampleCatalog,
+        apiKey: 'test-key',
+        caller: dupCaller,
+      });
+      expect(dupRes.suggestions).toHaveLength(1);
+      expect(dupRes.suggestions[0].candidateId).toBe('field_1');
+    });
+
+    it('rejects unknown extraction codes, unparseable typed values, and values that do not match their quote', async () => {
+      const sourceText =
+        'Bayside Concrete Co. Contract sum: $638,000. Start: July 13, 2026. Retainage: 5%.';
+      const fields: ConfirmedField[] = [
+        {
+          candidateId: 'f1',
+          code: 'scope_amount',
+          label: 'Contract Amount',
+          type: 'currency',
+          isCustom: false,
+          required: true,
+          standardDefault: null,
+        },
+        {
+          candidateId: 'f2',
+          code: 'project_estimated_start_date',
+          label: 'Start Date',
+          type: 'date',
+          isCustom: false,
+          required: true,
+          standardDefault: null,
+        },
+        {
+          candidateId: 'f3',
+          code: 'retainage_percent',
+          label: 'Retainage (%)',
+          type: 'percent',
+          isCustom: true,
+          required: true,
+          standardDefault: null,
+        },
+      ];
+
+      const mockCaller: GeminiJsonCaller = async () => ({
+        extracted: [
+          // Unknown field code -> must be dropped
+          {
+            code: 'invented_field',
+            value: 'Bayside Concrete Co.',
+            quote: 'Bayside Concrete Co.',
+            confidence: 0.9,
+          },
+          // Real quote in sourceText, but fabricated value ($999,999 != $638,000) -> quoteVerified must be false
+          {
+            code: 'scope_amount',
+            value: '999999',
+            quote: 'Contract sum: $638,000',
+            confidence: 0.95,
+          },
+          // Unparseable date -> must be dropped / not verified
+          {
+            code: 'project_estimated_start_date',
+            value: 'next Tuesday',
+            quote: 'Start: July 13, 2026',
+            confidence: 0.8,
+          },
+          // Valid percent matching quote -> quoteVerified must be true
+          {
+            code: 'retainage_percent',
+            value: '5',
+            quote: 'Retainage: 5%',
+            confidence: 0.98,
+          },
+        ],
+      });
+
+      const res = await extractDealValues({
+        sourceText,
+        fields,
+        projectPresets: [],
+        apiKey: 'test-key',
+        caller: mockCaller,
+      });
+
+      expect(res.extracted.find((e) => e.code === 'invented_field')).toBeUndefined();
+      expect(res.extracted.find((e) => e.code === 'scope_amount')?.quoteVerified).toBe(false);
+      expect(
+        res.extracted.find((e) => e.code === 'project_estimated_start_date')?.quoteVerified ?? false,
+      ).toBe(false);
+      expect(res.extracted.find((e) => e.code === 'retainage_percent')?.quoteVerified).toBe(true);
+      expect(res.missingFieldCodes).toContain('scope_amount');
+      expect(res.missingFieldCodes).toContain('project_estimated_start_date');
+      expect(res.missingFieldCodes).not.toContain('retainage_percent');
+    });
   });
 
   describe('REST API end-to-end (no-key fallback mode)', () => {
@@ -295,9 +460,12 @@ describe('Milestone 3: Gemini adapters & REST API', () => {
         .send({ fields });
       expect(confirm.status).toBe(200);
 
-      const values: Record<string, string> = {};
+      const values: Record<string, string | number> = {};
       for (const f of fields) {
-        values[f.code] = 'Test Value';
+        if (f.type === 'date') values[f.code] = '2026-07-06';
+        else if (f.type === 'currency') values[f.code] = 638000;
+        else if (f.type === 'percent') values[f.code] = 5;
+        else values[f.code] = 'Test Value';
       }
 
       const gen = await request(failingApp)
