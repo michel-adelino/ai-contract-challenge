@@ -220,6 +220,7 @@ export const DeviationSchema = z.object({
   standardValue: z.string(),
   actualValue: z.string(),
   message: z.string(),
+  highlighted: z.boolean().optional(),
   acknowledged: z.boolean(),
 });
 export type Deviation = z.infer<typeof DeviationSchema>;
