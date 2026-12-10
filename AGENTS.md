@@ -17,7 +17,7 @@
 - `packages/shared/` — Zod schemas and deterministic pure formatters (USD words, dual dates, ALL CAPS, retainage).
 - `packages/backend/` — Express API (`src/app.ts`), SuperDoc `.docx` service (`src/docx/`), deterministic diff engine (`src/diff/`), optional Gemini adapter (`src/ai/`), OpenAPI (`src/openapi.ts`).
 - `packages/frontend/` — Vue 3 4-step workflow (`src/App.vue`, `src/api.ts`, `src/style.css`).
-- `docs/` — Northgate sample `.docx` subcontracts and `merge-field-catalog.json`.
+- `docs/` — Northgate sample `.docx` subcontracts and `bayside-template-mapping.json` (`catalog.json` is at the repo root).
 - `output/` — Generated `.docx` deliverables.
 
 ## Rules
