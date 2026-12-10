@@ -86,6 +86,18 @@ function formatFriendlyError(
     return "We couldn't open the Word files right now. Restart the app or check the setup guide, then try again.";
   }
 
+  if (lower.includes('integrity_check_failed') || lower.includes('locked legal')) {
+    return "We stopped creating this contract because locked legal wording didn't match your original files. No document was saved. Please review your entries and try again.";
+  }
+
+  if (
+    lower.includes('template_structure_mismatch') ||
+    lower.includes('does not match the structure') ||
+    lower.includes('different layout')
+  ) {
+    return "Those Word files don't share the same layout. Please upload 2 or more contracts created from the same template and try again.";
+  }
+
   switch (context) {
     case 'connect':
       return "Couldn't connect to the app server. Refresh the page in a moment or restart the app.";
@@ -459,8 +471,16 @@ const derivedPreview = computed(() => {
   return items;
 });
 
+const missingRequiredFields = computed(() =>
+  confirmedFields.value.filter((f) => {
+    if (f.required === false) return false;
+    const val = dealValues.value[f.code];
+    return val === undefined || val === null || String(val).trim() === '';
+  }),
+);
+
 async function handleGenerate() {
-  if (!analysis.value) return;
+  if (!analysis.value || missingRequiredFields.value.length > 0) return;
   loadingAction.value = 'generating';
   errorMsg.value = null;
   try {
@@ -855,10 +875,19 @@ async function handleGenerate() {
 
         <div class="actions">
           <button class="btn" :disabled="loading" @click="step = 2">Back</button>
-          <button class="btn primary" :disabled="loading" @click="handleGenerate">
+          <button
+            data-testid="create-contract-btn"
+            class="btn primary"
+            :disabled="loading || missingRequiredFields.length > 0"
+            @click="handleGenerate"
+          >
             <span v-if="loadingAction === 'generating'" class="spinner" aria-hidden="true" />
             {{ loadingAction === 'generating' ? 'Creating & checking contract...' : 'Create & Check Contract' }}
           </button>
+          <span v-if="missingRequiredFields.length > 0" class="muted">
+            Fill in {{ missingRequiredFields.length }} remaining
+            {{ missingRequiredFields.length === 1 ? 'blank' : 'blanks' }} to create the contract.
+          </span>
         </div>
       </div>
     </section>
