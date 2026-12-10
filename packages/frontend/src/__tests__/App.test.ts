@@ -622,4 +622,151 @@ describe('Milestone 4: Vue 3 4-step workflow', () => {
     expect(banner.text()).not.toContain('INTEGRITY_CHECK_FAILED');
     expect(wrapper.find('a[download]').exists()).toBe(false);
   });
+
+  it('does not overwrite user-typed fields on AI extract, marks AI-filled fields "Check this", and clears source chip on edit', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.includes('/api/health')) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'ok',
+            aiEnabled: true,
+            aiModel: 'gemini-3.5-flash-lite',
+            superdocReady: true,
+          }),
+        };
+      }
+      if (url.includes('/api/catalog')) {
+        return { ok: true, json: async () => ({ merge_fields: [] }) };
+      }
+      if (url.includes('/api/templates/analyze')) {
+        return {
+          ok: true,
+          json: async () => ({
+            templateId: 'tpl_ext',
+            baseDocName: 'a.docx',
+            documents: ['a.docx', 'b.docx'],
+            lockedBlocks: [],
+            fieldCandidates: [
+              {
+                candidateId: 'field_1',
+                observedByDoc: { 'a.docx': 'A', 'b.docx': 'B' },
+                contextSnippets: [],
+                inferredType: 'text',
+                occurrences: [],
+                totalDocs: 2,
+              },
+              {
+                candidateId: 'field_2',
+                observedByDoc: { 'a.docx': '100', 'b.docx': '200' },
+                contextSnippets: [],
+                inferredType: 'currency',
+                occurrences: [],
+                totalDocs: 2,
+              },
+            ],
+            projectPresets: [],
+            summary: {
+              totalBlocks: 2,
+              fullyLockedBlocks: 0,
+              variableCandidates: 2,
+              totalOccurrences: 2,
+              includesHeadersAndFooters: true,
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/templates/tpl_ext/confirm')) {
+        return {
+          ok: true,
+          json: async () => ({
+            templateId: 'tpl_ext',
+            confirmed: true,
+            fields: [
+              {
+                candidateId: 'field_1',
+                code: 'selling_company_name',
+                label: 'Subcontractor Name',
+                type: 'text',
+                isCustom: false,
+                required: true,
+                standardDefault: null,
+              },
+              {
+                candidateId: 'field_2',
+                code: 'scope_amount',
+                label: 'Contract Amount',
+                type: 'currency',
+                isCustom: false,
+                required: true,
+                standardDefault: null,
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes('/api/templates/tpl_ext/extract')) {
+        return {
+          ok: true,
+          json: async () => ({
+            aiEnabled: true,
+            model: 'gemini-3.5-flash-lite',
+            extracted: [
+              {
+                code: 'selling_company_name',
+                value: 'Bayside Concrete Co.',
+                quote: 'Bayside Concrete Co.',
+                quoteVerified: true,
+                confidence: 0.99,
+              },
+              {
+                code: 'scope_amount',
+                value: '638000',
+                quote: '$638,000',
+                quoteVerified: true,
+                confidence: 0.98,
+              },
+            ],
+            missingFieldCodes: [],
+            projectSuggestion: null,
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    // Advance to Step 3
+    await wrapper.find('[data-testid="load-samples-btn"]').trigger('click');
+    await flushPromises();
+    await wrapper.find('.btn.primary').trigger('click');
+    await flushPromises();
+
+    // User types subcontractor name manually BEFORE running AI extract
+    const subInput = wrapper.find('#field-selling_company_name');
+    await subInput.setValue('Manual Subcontractor LLC');
+
+    // Paste notes & click "Fill blanks from notes"
+    await wrapper.find('textarea[aria-label="Deal notes or email text"]').setValue(
+      'Bayside Concrete Co. Contract sum: $638,000.',
+    );
+    await wrapper.find('[data-testid="extract-notes-btn"]').trigger('click');
+    await flushPromises();
+
+    // 1. User-typed field MUST NOT be overwritten
+    expect((subInput.element as HTMLInputElement).value).toBe('Manual Subcontractor LLC');
+
+    // 2. Blank field (scope_amount) IS filled by AI, marked "Check this", and shows source chip
+    const amtInput = wrapper.find('#field-scope_amount');
+    expect((amtInput.element as HTMLInputElement).value).toBe('638000');
+    expect(wrapper.text()).toContain('Check this');
+    expect(wrapper.text()).toContain('From your notes: "$638,000"');
+
+    // 3. Editing the AI-filled field clears both "Check this" and the source chip
+    await amtInput.setValue('640000');
+    expect(wrapper.text()).not.toContain('Check this');
+    expect(wrapper.text()).not.toContain('From your notes: "$638,000"');
+  });
 });
