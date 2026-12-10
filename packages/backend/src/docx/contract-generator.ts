@@ -11,6 +11,8 @@ import type {
 } from '@contract/shared';
 import {
   applyTransform,
+  formatCurrencyUsd,
+  formatDateLong,
   parseFlexibleDateToIso,
   parsePercentNumber,
 } from '@contract/shared';
@@ -279,37 +281,52 @@ export async function generateContract(
 
   const deviations: Deviation[] = [];
   if (matchingPreset) {
-    // Project-level & commercial terms to compare against the last contract on the same project
-    const compareCodes = new Set([
-      'retainage_percent',
-      'project_number',
-      'project_location_address',
-      'project_owner_name',
-    ]);
+    const normalizeForCompare = (fieldType: ConfirmedField['type'], raw: string | number) => {
+      const text = String(raw).trim();
+      try {
+        if (fieldType === 'percent') {
+          const n = String(parsePercentNumber(text));
+          return { key: n, display: `${n}%` };
+        }
+        if (fieldType === 'currency') {
+          const formatted = formatCurrencyUsd(text);
+          return { key: formatted, display: formatted };
+        }
+        if (fieldType === 'date') {
+          const iso = parseFlexibleDateToIso(text);
+          return { key: iso, display: formatDateLong(iso) };
+        }
+      } catch {
+        // Fall back to trimmed string comparison
+      }
+      return { key: text, display: text };
+    };
+
     for (const field of confirmedFields) {
-      if (!compareCodes.has(field.code)) continue;
       const prevVal = matchingPreset.valuesByCandidateId[field.candidateId];
       const rawActual = values[field.code];
       if (prevVal === undefined || rawActual === undefined) continue;
 
-      const normalizedPrev =
-        field.type === 'percent' ? String(parsePercentNumber(prevVal)) : prevVal.trim();
-      const normalizedActual =
-        field.type === 'percent'
-          ? String(parsePercentNumber(rawActual))
-          : String(rawActual).trim();
+      const prev = normalizeForCompare(field.type, prevVal);
+      const actual = normalizeForCompare(field.type, rawActual);
 
-      if (normalizedPrev !== normalizedActual) {
+      if (prev.key !== actual.key) {
+        const isRetainage =
+          field.type === 'percent' || field.code === 'retainage_percent';
         deviations.push({
           code: field.code,
           label: field.label,
-          standardValue: field.type === 'percent' ? `${normalizedPrev}%` : normalizedPrev,
-          actualValue: field.type === 'percent' ? `${normalizedActual}%` : normalizedActual,
-          message: `${field.label} is ${field.type === 'percent' ? `${normalizedActual}%` : normalizedActual} vs ${field.type === 'percent' ? `${normalizedPrev}%` : normalizedPrev} on the last ${matchingPreset.projectName} contract (${matchingPreset.sourceDoc}).`,
+          standardValue: prev.display,
+          actualValue: actual.display,
+          message: `${field.label} is ${actual.display} vs ${prev.display} on the last ${matchingPreset.projectName} contract (${matchingPreset.sourceDoc}).`,
+          highlighted: isRetainage,
           acknowledged: acknowledgedDeviations.includes(field.code),
         });
       }
     }
+
+    // Highlighted items (retainage) appear first in the review list
+    deviations.sort((a, b) => Number(Boolean(b.highlighted)) - Number(Boolean(a.highlighted)));
   }
 
   // Retainage references across all uploaded docs (reference only, never a default)
