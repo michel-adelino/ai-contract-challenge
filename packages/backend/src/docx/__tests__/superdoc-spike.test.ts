@@ -176,7 +176,6 @@ describe('Milestone 0 Spike: @superdoc/sdk body, tables, and headerFooterPart', 
       const headerBlocks = await doc.blocks.list({
         in: { kind: 'story', storyType: 'headerFooterPart', refId: headerRefId },
       } as any);
-      console.log('HEADER BLOCKS:', JSON.stringify(headerBlocks.blocks));
       let superdocEditedHeader = false;
       const hBlock = (headerBlocks.blocks as any[]).find((b) => (b.text ?? b.textPreview ?? '').includes('NB-2026-047-SC-005'));
       if (hBlock) {
@@ -197,7 +196,6 @@ describe('Milestone 0 Spike: @superdoc/sdk body, tables, and headerFooterPart', 
       const footerBlocks = await doc.blocks.list({
         in: { kind: 'story', storyType: 'headerFooterPart', refId: footerRefId },
       } as any);
-      console.log('FOOTER BLOCKS:', JSON.stringify(footerBlocks.blocks));
       let superdocEditedFooter = false;
       const fBlock = (footerBlocks.blocks as any[]).find((b) => (b.text ?? b.textPreview ?? '').includes('Palmetto Drywall & Framing Co.'));
       if (fBlock) {
