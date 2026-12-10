@@ -69,6 +69,17 @@ describe('Milestone 2: Deterministic .docx generator, legal integrity verifier &
     // 2. Compared against last contract on same project (Palmetto Drywall)
     expect(result.comparedAgainstDoc).toBe('subcontract-palmetto-drywall.docx');
 
+    // 2b. Review lists every value that differs from Palmetto Drywall (subcontractor, amount, dates, etc.)
+    const diffCodes = result.deviations.map((d) => d.code);
+    expect(diffCodes).toContain('selling_company_name');
+    expect(diffCodes).toContain('scope_amount');
+    expect(diffCodes).toContain('effective_date');
+    expect(diffCodes).toContain('project_estimated_start_date');
+    expect(diffCodes).toContain('project_estimated_end_date');
+    // Identical project-level values (project_number, retainage 5%) should not be listed as differing
+    expect(diffCodes).not.toContain('project_number');
+    expect(diffCodes).not.toContain('retainage_percent');
+
     // 3. Retainage references show this project (5%) and other projects (10%)
     expect(result.retainageReferences.some((r) => r.sameProject && r.value === '5')).toBe(true);
     expect(result.retainageReferences.some((r) => !r.sameProject && r.value === '10')).toBe(true);
@@ -148,7 +159,10 @@ describe('Milestone 2: Deterministic .docx generator, legal integrity verifier &
     expect(
       result.validationWarnings.some((w) => w.code === 'START_BEFORE_EFFECTIVE_DATE'),
     ).toBe(true);
-    // Comparing against Palmetto Drywall (5% retainage on Lakewood), 10% should surface as a deviation
-    expect(result.deviations.some((d) => d.code === 'retainage_percent')).toBe(true);
+    // Comparing against Palmetto Drywall (5% retainage on Lakewood), 10% should surface as a highlighted deviation first
+    const retainageDiff = result.deviations.find((d) => d.code === 'retainage_percent');
+    expect(retainageDiff).toBeDefined();
+    expect(retainageDiff?.highlighted).toBe(true);
+    expect(result.deviations[0].code).toBe('retainage_percent');
   });
 });
