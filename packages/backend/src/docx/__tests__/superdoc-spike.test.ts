@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import JSZip from 'jszip';
 import { SuperDocClient } from '@superdoc/sdk';
-import { checkSuperDocBinary } from '../superdoc-service.js';
+import { checkSuperDocBinary, resolveBlockEdits } from '../superdoc-service.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../../..');
 const SAMPLE_DOC = path.join(REPO_ROOT, 'docs/subcontract-palmetto-drywall.docx');
@@ -34,6 +34,83 @@ describe('Milestone 0 Spike: @superdoc/sdk body, tables, and headerFooterPart', 
     expect(missingOtherPlatform.ok).toBe(false);
     expect(missingOtherPlatform.expectedPackage).toBe('@superdoc/sdk-windows-x64');
     expect(missingOtherPlatform.message).toContain('npm install --include=optional');
+  });
+
+  it('resolveBlockEdits refuses indexOf fallback, rejects ambiguous matches, and detects overlapping ranges', () => {
+    // 1. Must NOT fall back to matching "Owner" inside locked text when prefix/suffix context doesn't match
+    const lockedWithDuplicate = 'Owner requires Subcontractor Representative Title: Manager.';
+    expect(() =>
+      resolveBlockEdits(lockedWithDuplicate, [
+        {
+          region: 'body',
+          nodeId: 'b1',
+          find: 'Owner',
+          replace: 'Principal',
+          prefixContext: 'Signed by Title: ',
+          suffixContext: '.',
+        },
+      ]),
+    ).toThrow(/Could not locate exact slot/);
+
+    // 2. Ambiguous repeated match with identical context must fail
+    expect(() =>
+      resolveBlockEdits('Date: 05/11/2026 | Date: 05/11/2026', [
+        {
+          region: 'table',
+          nodeId: 't1',
+          find: '05/11/2026',
+          replace: '07/06/2026',
+          prefixContext: 'Date: ',
+          suffixContext: '',
+        },
+      ]),
+    ).toThrow(/Ambiguous slot match/);
+
+    // 3. Overlapping edits must fail before mutating the document
+    expect(() =>
+      resolveBlockEdits('Subcontract sum of $412,500.00 total', [
+        {
+          region: 'body',
+          nodeId: 'b2',
+          find: 'sum of $412,500.00',
+          replace: 'sum of $638,000.00',
+          prefixContext: 'Subcontract ',
+          suffixContext: ' total',
+        },
+        {
+          region: 'body',
+          nodeId: 'b2',
+          find: '$412,500.00 total',
+          replace: '$638,000.00 total',
+          prefixContext: 'sum of ',
+          suffixContext: '',
+        },
+      ]),
+    ).toThrow(/Overlapping edits/);
+
+    // 4. Exact context match succeeds and sorts right-to-left
+    const resolved = resolveBlockEdits('Owner signed as Title: Owner on 05/11/2026.', [
+      {
+        region: 'body',
+        nodeId: 'b3',
+        find: 'Owner',
+        replace: 'President',
+        prefixContext: 'Title: ',
+        suffixContext: ' on ',
+      },
+      {
+        region: 'body',
+        nodeId: 'b3',
+        find: '05/11/2026',
+        replace: '07/06/2026',
+        prefixContext: ' on ',
+        suffixContext: '.',
+      },
+    ]);
+    expect(resolved).toHaveLength(2);
+    expect(resolved[0].edit.find).toBe('05/11/2026');
+    expect(resolved[1].edit.find).toBe('Owner');
+    expect(resolved[1].start).toBe('Owner signed as Title: '.length);
   });
 
   it('opens Palmetto Drywall, reads body + headerFooterPart, edits all regions, and saves valid docx', async () => {
