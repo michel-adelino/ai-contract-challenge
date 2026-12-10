@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  parseFlexibleDateToIso,
+  parsePercentNumber,
+  parseUsdNumber,
+} from './formatters/index.js';
 
 export const FieldTypeSchema = z.enum([
   'text',
@@ -263,6 +268,26 @@ export const GenerateContractRequestSchema = z.object({
 });
 export type GenerateContractRequest = z.infer<typeof GenerateContractRequestSchema>;
 
+export function validateFieldValueFormat(
+  type: FieldType,
+  raw: string | number,
+): string | null {
+  const text = String(raw).trim();
+  if (!text) return 'Value is required';
+  try {
+    if (type === 'date') {
+      parseFlexibleDateToIso(text);
+    } else if (type === 'currency') {
+      parseUsdNumber(text);
+    } else if (type === 'percent') {
+      parsePercentNumber(text);
+    }
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : `Invalid ${type} value`;
+  }
+}
+
 export function buildRequiredValuesSchema(confirmedFields: ConfirmedField[]) {
   const shape: Record<string, z.ZodTypeAny> = {};
   for (const field of confirmedFields) {
@@ -270,7 +295,25 @@ export function buildRequiredValuesSchema(confirmedFields: ConfirmedField[]) {
       shape[field.code] = NonEmptyFieldValueSchema;
     }
   }
-  return z.object(shape).passthrough();
+  return z
+    .object(shape)
+    .passthrough()
+    .superRefine((vals, ctx) => {
+      for (const field of confirmedFields) {
+        const raw = (vals as Record<string, unknown>)[field.code];
+        if (raw === undefined || raw === null || String(raw).trim() === '') {
+          continue;
+        }
+        const errMsg = validateFieldValueFormat(field.type, raw as string | number);
+        if (errMsg) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [field.code],
+            message: errMsg,
+          });
+        }
+      }
+    });
 }
 
 export const PreviewBlockSchema = z.object({
