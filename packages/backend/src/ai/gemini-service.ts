@@ -162,6 +162,41 @@ const RawExtractOutputSchema = z.object({
   extracted: z.array(RawExtractItemSchema),
 });
 
+function doesValueMatchQuote(
+  fieldType: FieldType,
+  value: string,
+  quote: string,
+): boolean {
+  try {
+    if (fieldType === 'date') {
+      const valueIso = parseFlexibleDateToIso(value);
+      const dateMatch = quote.match(
+        /\b(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\/\d{1,2}\/\d{4}|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s*\d{4})\b/i,
+      );
+      if (!dateMatch) return false;
+      return parseFlexibleDateToIso(dateMatch[1]) === valueIso;
+    }
+    if (fieldType === 'currency') {
+      const valueNum = parseUsdNumber(value);
+      const numMatch = quote.match(/\$?\s*[\d,]+(?:\.\d{1,2})?/);
+      if (!numMatch) return false;
+      return parseUsdNumber(numMatch[0]) === valueNum;
+    }
+    if (fieldType === 'percent') {
+      const valueNum = parsePercentNumber(value);
+      const pctMatch = quote.match(/(\d+(?:\.\d+)?)\s*%?/);
+      if (!pctMatch) return false;
+      return parsePercentNumber(pctMatch[1]) === valueNum;
+    }
+    const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+    const nv = norm(value);
+    const nq = norm(quote);
+    return nv.length > 0 && (nq.includes(nv) || nv.includes(nq));
+  } catch {
+    return false;
+  }
+}
+
 export async function extractDealValues(params: {
   sourceText: string;
   fields: ConfirmedField[];
@@ -225,41 +260,6 @@ export async function extractDealValues(params: {
     },
     required: ['extracted'],
   };
-
-function doesValueMatchQuote(
-  fieldType: FieldType,
-  value: string,
-  quote: string,
-): boolean {
-  try {
-    if (fieldType === 'date') {
-      const valueIso = parseFlexibleDateToIso(value);
-      const dateMatch = quote.match(
-        /\b(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\/\d{1,2}\/\d{4}|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s*\d{4})\b/i,
-      );
-      if (!dateMatch) return false;
-      return parseFlexibleDateToIso(dateMatch[1]) === valueIso;
-    }
-    if (fieldType === 'currency') {
-      const valueNum = parseUsdNumber(value);
-      const numMatch = quote.match(/\$?\s*[\d,]+(?:\.\d{1,2})?/);
-      if (!numMatch) return false;
-      return parseUsdNumber(numMatch[0]) === valueNum;
-    }
-    if (fieldType === 'percent') {
-      const valueNum = parsePercentNumber(value);
-      const pctMatch = quote.match(/(\d+(?:\.\d+)?)\s*%?/);
-      if (!pctMatch) return false;
-      return parsePercentNumber(pctMatch[1]) === valueNum;
-    }
-    const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
-    const nv = norm(value);
-    const nq = norm(quote);
-    return nv.length > 0 && (nq.includes(nv) || nv.includes(nq));
-  } catch {
-    return false;
-  }
-}
 
   try {
     const raw = await caller({ model, prompt, responseJsonSchema });
